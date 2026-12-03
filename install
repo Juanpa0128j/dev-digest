@@ -5,6 +5,7 @@
 #   ./install --link       also link this checkout into ~/.config/omarchy/plugins
 #   ./install --enable     also enable the plugin on the right of the bar
 #   ./install --restart    restart the shell after installing
+#   ./install --uninstall  disable the plugin and unlink this checkout
 #
 # Nothing here downloads or executes remote code: it compiles the tree you are
 # reading. `omarchy plugin add` never runs a build step, which is why this
@@ -22,15 +23,37 @@ target_dir="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/devdigest/target
 link=0
 enable=0
 restart=0
+uninstall=0
 for arg in "$@"; do
   case "$arg" in
     --link) link=1 ;;
     --enable) enable=1; link=1 ;;
     --restart) restart=1 ;;
-    -h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --uninstall) uninstall=1 ;;
+    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install: unknown option '$arg'" >&2; exit 2 ;;
   esac
 done
+
+if [ "$uninstall" -eq 1 ]; then
+  if command -v omarchy >/dev/null 2>&1; then
+    omarchy plugin disable "$plugin_id" >/dev/null 2>&1 || true
+  fi
+  if [ -L "$plugin_dir" ]; then
+    points_to=$(readlink -f "$plugin_dir")
+    if [ "$points_to" = "$PWD" ]; then
+      echo "==> unlinking $plugin_dir"
+      rm "$plugin_dir"
+    else
+      echo "install: $plugin_dir points to $points_to, not this checkout; leaving it." >&2
+    fi
+  elif [ -e "$plugin_dir" ]; then
+    echo "install: $plugin_dir is not a symlink; leaving it alone." >&2
+  fi
+  omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
+  echo "Done. The binary is still at $bin; remove it with: rm $bin"
+  exit 0
+fi
 
 if ! command -v cargo >/dev/null 2>&1; then
   if [ -d "$HOME/.cargo/bin" ]; then PATH="$HOME/.cargo/bin:$PATH"; else
@@ -63,11 +86,19 @@ if [ "$link" -eq 1 ]; then
   omarchy-shell -q shell rescanPlugins || true
   sleep 0.3
   echo "==> discovered as:"
-  found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "jp.devdigest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
+  if command -v jq >/dev/null 2>&1; then
+    found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "jp.devdigest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
+  else
+    found=""
+  fi
   if [ -n "$found" ]; then
     echo "$found"
   else
     echo "    (not discovered yet; run: omarchy plugin list | grep devdigest)"
+  fi
+  if command -v omarchy >/dev/null 2>&1; then
+    echo "==> validating"
+    omarchy plugin validate "$PWD"
   fi
 fi
 

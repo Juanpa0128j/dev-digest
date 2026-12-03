@@ -23,6 +23,7 @@ Commands:
   run       run with /tmp/devdigest-dev.sock and no idle exit
   fmt       cargo fmt
   clippy    cargo clippy --all-targets -- -D warnings
+  check     fmt --check, clippy, test and plugin validate
 EOF
 }
 
@@ -52,6 +53,14 @@ fmt)
     ;;
 clippy)
     exec cargo clippy --all-targets -- -D warnings
+    ;;
+check)
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test
+    if command -v omarchy >/dev/null 2>&1; then
+        omarchy plugin validate "$PWD"
+    fi
     ;;
 help | -h | --help)
     usage

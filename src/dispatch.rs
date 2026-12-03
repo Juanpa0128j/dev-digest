@@ -136,6 +136,26 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
             Ok(stats) => Response::ok(request.id, json!(stats)),
             Err(err) => store_error(request.id, err),
         },
+        "reminder.claim" => {
+            let params: NewPerDayParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.claim_reminder(clamp_new_per_day(params.new_per_day), now_ms()) {
+                Ok(Some(reminder)) => Response::ok(
+                    request.id,
+                    json!({
+                        "claimed": true,
+                        "due": reminder.due,
+                        "unread": reminder.unread,
+                    }),
+                ),
+                Ok(None) => Response::ok(request.id, json!({"claimed": false})),
+                Err(err) => store_error(request.id, err),
+            }
+        }
         "feed.list" => {
             let params: FeedListParams = match decode(&request.params) {
                 Ok(params) => params,
@@ -227,6 +247,7 @@ mod tests {
         assert_eq!(result["caps"][5], "lesson.grade");
         assert_eq!(result["caps"][7], "feed.list");
         assert_eq!(result["caps"][8], "feed.refresh");
+        assert_eq!(result["caps"][9], "reminder.claim");
     }
 
     #[test]
@@ -319,5 +340,11 @@ mod tests {
     fn feed_refresh_is_rejected_without_a_refresher() {
         let response = handle_line(&state(), r#"{"v":1,"id":7,"method":"feed.refresh"}"#);
         assert_eq!(response.result.expect("result")["accepted"], false);
+    }
+
+    #[test]
+    fn reminder_is_not_claimed_with_nothing_due() {
+        let response = handle_line(&state(), r#"{"v":1,"id":8,"method":"reminder.claim"}"#);
+        assert_eq!(response.result.expect("result")["claimed"], false);
     }
 }

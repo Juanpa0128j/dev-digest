@@ -6,7 +6,7 @@ use serde_json::Value;
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const NAME: &str = "devdigest-core";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const CAPS: [&str; 9] = [
+pub const CAPS: [&str; 10] = [
     "hello",
     "ping",
     "state.get",
@@ -16,6 +16,7 @@ pub const CAPS: [&str; 9] = [
     "corpus.reload",
     "feed.list",
     "feed.refresh",
+    "reminder.claim",
 ];
 
 pub const BAD_REQUEST: &str = "bad_request";

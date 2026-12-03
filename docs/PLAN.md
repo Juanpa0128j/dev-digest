@@ -79,12 +79,14 @@ unknown params are ignored; a bad line never kills the connection.
 |---|---|---|---|
 | `hello` | — | name, version, protocol, caps, pid, started_at_ms | M1 |
 | `ping` | — | `{pong: true, now_ms}` | M1 |
-| `state.get` | — | `{due, unread, stale_sec, core_version, uptime_sec}` | M1 |
+| `state.get` | `{new_per_day}` | `{due, unread, stale_sec, reviews_7d, streak_days, core_version, uptime_sec}` | M5 |
 | `lesson.next` | — | next due card + queue depth | M2 |
 | `lesson.reveal` | `{card_id}` | answer + explanation, records nothing | M3 |
 | `lesson.grade` | `{card_id, grade, elapsed_ms}` | updated schedule | M2 |
-| `feed.list` | `{limit, since}` | ranked items | M4 |
+| `corpus.reload` | — | load stats | M2 |
+| `feed.list` | `{limit, mark_seen}` | ranked items + unread before marking | M4 |
 | `feed.refresh` | — | refresh accepted | M4 |
+| `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}`; one claim per local day | M6 |
 
 Requests are capped at 1 MiB per line (`line_too_long` past that), and a bad
 line never closes the connection.
@@ -179,7 +181,7 @@ chose.
 | M3 | panel: lesson reader, grading keys | QML models, focus, theme tokens | done |
 | M4 | news pipeline: RSS/Atom, ETag cache, ranking | traits, reqwest, rusqlite, integration tests | done |
 | M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | done |
-| M6 | notifications, install polish, validate, README | packaging, supply chain | |
+| M6 | notifications, install polish, validate, README | packaging, supply chain | done |
 
 ## Decisions
 

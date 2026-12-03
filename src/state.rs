@@ -13,7 +13,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::news::SourceSpec;
 use crate::scheduler::Grade;
 use crate::store::{
-    GradeResult, Item, LoadStats, NextLesson, Reveal, SourceCache, Store, StoreError,
+    GradeResult, Item, LoadStats, NextLesson, Reminder, Reveal, SourceCache, Store, StoreError,
 };
 
 pub struct AppState {
@@ -115,6 +115,17 @@ impl AppState {
             .lock()
             .expect("store lock poisoned")
             .reveal(card_id)
+    }
+
+    pub fn claim_reminder(
+        &self,
+        new_per_day: u32,
+        now_ms: i64,
+    ) -> Result<Option<Reminder>, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .claim_reminder(new_per_day, now_ms)
     }
 
     pub fn reload_corpus(&self) -> Result<LoadStats, StoreError> {

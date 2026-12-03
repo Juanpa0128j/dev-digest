@@ -153,6 +153,26 @@ fn review_stats_counts_the_week_and_the_streak() {
 }
 
 #[test]
+fn reminder_claims_once_per_local_day() {
+    let dir = corpus_dir();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+
+    let first = store.claim_reminder(3, NOW).unwrap().expect("first claim");
+    assert_eq!(first, Reminder { due: 1, unread: 0 });
+    assert!(store.claim_reminder(3, NOW + 60_000).unwrap().is_none());
+    assert!(store.claim_reminder(3, NOW + DAY_MS).unwrap().is_some());
+}
+
+#[test]
+fn reminder_is_not_claimed_when_nothing_is_due() {
+    let dir = corpus_dir();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+    assert!(store.claim_reminder(0, NOW).unwrap().is_none());
+}
+
+#[test]
 fn unknown_card_is_an_error() {
     let mut store = Store::open_in_memory().unwrap();
     let err = store

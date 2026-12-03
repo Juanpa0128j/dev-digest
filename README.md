@@ -1,0 +1,166 @@
+# Dev Digest
+
+A quiet Omarchy shell plugin that teaches one short software lesson at a time and
+keeps a small, curated stream of developer news nearby. No accounts, no API keys,
+no LLM. The lessons are plain files in this repository; the news is fetched from
+eleven public feeds.
+
+- **Bar widget** — glyph, due badge, tooltip with due + unread.
+- **Popup** — a two-tab reader: `LESSONS` and `NEWS`, keyboard driven.
+- **Desktop dashboard** — three ambient tiles on the wallpaper, off by default.
+- **Daily reminder** — opt-in notification, at most once per local day.
+
+The scheduling is SM-2 with four grades. Everything is local; the only network
+traffic is the news refresher.
+
+## Requirements
+
+- Omarchy with `omarchy-shell` (the plugin uses `Panel`, `Style`, layer shell and
+  the plugin registry).
+- Rust and Cargo, to build the daemon from source.
+- A network connection for news. Lessons work offline.
+
+## Install
+
+```bash
+./install --enable --restart
+```
+
+`./install` builds `devdigest-core` and copies it to `~/.local/bin/`. It never
+downloads a binary. `--enable` links this checkout into
+`~/.config/omarchy/plugins/jp.devdigest`, enables it on the right of the bar, and
+validates the manifest. Without `--restart`, restart the shell yourself:
+
+```bash
+omarchy restart shell
+```
+
+Installing only the binary is `./install`; only the plugin link is
+`./install --link`.
+
+### Uninstall
+
+```bash
+./install --uninstall     # disable the plugin and unlink this checkout
+rm ~/.local/bin/devdigest-core
+```
+
+The database is left in place. Delete `~/.local/state/omarchy/devdigest/` to
+remove your review history too.
+
+## Using it
+
+Click the book glyph on the bar. The popup remembers which tab you left it on
+for the session.
+
+| Key | Lessons | News |
+|---|---|---|
+| `j` / `k`, arrows | move the choice | move the selection |
+| `Enter` | pick, then reveal / next | open the headline in the browser |
+| `1`–`4` | pick an option, then grade | — |
+| `Tab` | switch to news | switch to lessons |
+| `r` | reload the card | force a feed refresh |
+| `Esc` | close | close |
+
+The grade keys are **1 Again, 2 Hard, 3 Good, 4 Easy**. Picking an answer is
+rehearsal; the grade is what the scheduler records.
+
+Right-clicking the bar glyph refreshes lessons and news without opening the
+popup.
+
+### Settings
+
+Set per bar widget in Omarchy's settings:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `showDue` | `true` | show the due count badge on the glyph |
+| `newPerDay` | `3` | how many unseen lessons may enter the queue per day |
+| `notifyDaily` | `false` | one reminder per local day when something is due |
+| `desktop` | `false` | show the dashboard on the wallpaper |
+
+The daily reminder fires at startup and is re-checked every 15 minutes. The core
+records the claim in SQLite, so restarting the shell does not repeat it. Clicking
+the notification opens the popup.
+
+### Desktop dashboard
+
+With `desktop` on, three tiles sit at the top-right of the wallpaper: **Today**
+(due count and the next concept), **Headlines** (the three newest items with
+source and age), and **Progress** (reviews in the last seven days and the current
+streak). It lives on the bottom layer with an empty input mask, so it never
+covers windows or takes a click. Opening the popup is still the only thing that
+marks news seen.
+
+## Data
+
+| Path | Contents |
+|---|---|
+| `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering) |
+| `~/.local/state/omarchy/devdigest/state.db` | SQLite: cards, schedules, reviews, news, feed cache |
+| `~/.local/bin/devdigest-core` | the daemon binary |
+| `$XDG_RUNTIME_DIR/devdigest.sock` | NDJSON socket, mode 0600 |
+
+The daemon starts on demand from the QML service, exits after 90 idle seconds,
+and reloads the corpus into the database on start. Editing a lesson keeps its
+schedule and review history; renaming its id creates a new card.
+
+## Architecture
+
+```
+BarWidget.qml / Panel.qml / Desktop.qml
+            │  properties and callbacks
+        Service.qml  ── NDJSON over a Unix socket ──  devdigest-core (Rust)
+                                                        │
+                                                  SQLite + corpus
+```
+
+- `Service.qml` owns the socket, reconnect/backoff, spawning the daemon, and the
+  snapshot the surfaces read. It strips no state: every request carries an id and
+  replies are matched to it.
+- `src/dispatch.rs` is the single method table, shared by the socket server and
+  `--stdio` mode.
+- `src/store/` is the persistence layer: `cards.rs` (schedules, SM-2, reviews),
+  `corpus.rs` (parsing and upserts), `feeds.rs` (sources and items), `schema.rs`,
+  `types.rs`, `tests.rs`.
+- `src/news.rs` is the refresher: 11 sources, conditional GET, per-source
+  throttles, four fetches in flight, 5 MiB body cap, canonical-URL dedupe.
+
+Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.reveal`,
+`lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `reminder.claim`.
+
+Details live in `docs/PLAN.md`, `docs/CORPUS.md` and `docs/FEEDS.md`.
+
+## Development
+
+```bash
+./dev build      # debug build (target stays outside the plugin folder)
+./dev test
+./dev clippy
+./dev check      # fmt --check, clippy, tests, manifest validation
+./dev release
+./dev run        # --stdio-less daemon on /tmp/devdigest-dev.sock, no idle exit
+```
+
+`omarchy plugin validate .` rejects any symlink inside the plugin folder, which
+is why Cargo's `target/` lives in `~/.cache/devdigest/target` and the checkout
+itself is symlinked into the plugins directory.
+
+To exercise the protocol without the shell:
+
+```bash
+printf '%s\n' '{"v":1,"id":1,"method":"state.get","params":{"new_per_day":3}}' \
+  | devdigest-core --stdio --db /tmp/dd.db --corpus ./corpus
+```
+
+## News sources
+
+Hacker News, Lobsters, CISA KEV, Krebs on Security, The Record, BleepingComputer,
+LWN, the Rust blog, Simon Willison, the Hugging Face blog and arXiv cs.AI. See
+`docs/FEEDS.md` for URLs, weights and throttles. Unread means "unseen and
+published in the last seven days"; opening the popup clears the batch and reports
+what was missed.
+
+## License
+
+MIT.

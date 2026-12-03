@@ -47,6 +47,7 @@ BarWidget {
     if (!root.core) return
     root.core.newPerDay = Math.max(0, parseInt(root.setting("newPerDay", 3), 10) || 3)
     root.core.desktopEnabled = root.setting("desktop", false) === true
+    root.core.notifyDaily = root.setting("notifyDaily", false) === true
   }
 
   function refresh() {

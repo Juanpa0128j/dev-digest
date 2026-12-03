@@ -113,6 +113,13 @@ pub struct SourceCache {
     pub last_fetch_ms: i64,
 }
 
+/// A claimed daily reminder: what to show when the reminder fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Reminder {
+    pub due: u64,
+    pub unread: u64,
+}
+
 /// Review activity for the dashboard's progress tile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewStats {

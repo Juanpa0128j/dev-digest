@@ -37,6 +37,9 @@ Item {
   property int streakDays: 0
   // Pushed by the bar widget from its `desktop` setting.
   property bool desktopEnabled: false
+  // Pushed by the bar widget; the daily reminder only runs when this is on.
+  property bool notifyDaily: false
+  property bool reminderInFlight: false
   // News snapshot. `unread` counts unseen items over the last 7 days.
   property var news: []
   property bool newsLoading: false
@@ -53,6 +56,7 @@ Item {
   property bool coreBuilt: false
   property int newPerDay: 3
   onNewPerDayChanged: { root.refresh(); root.loadNext() }
+  onNotifyDailyChanged: if (root.notifyDaily) root.claimReminder()
   // The next queued card's headline, for the panel's teaser.
   property string nextConcept: ""
   property string nextTrack: ""
@@ -128,6 +132,7 @@ Item {
       root.refresh()
       root.loadNext()
       root.loadNews(false)
+      root.claimReminder()
     } else if (method === "state.get") {
       root.due = Math.max(0, parseInt(result.due, 10) || 0)
       // A state.get sent before the panel's mark_seen can land afterwards;
@@ -156,6 +161,33 @@ Item {
 
   function loadNext() {
     if (root.connected) root.request("lesson.next", { new_per_day: root.newPerDay })
+  }
+
+  // The core records the claim, so a restart cannot repeat today's reminder.
+  function claimReminder() {
+    if (!root.connected || !root.notifyDaily || root.reminderInFlight) return
+    root.reminderInFlight = true
+    root.request("reminder.claim", { new_per_day: root.newPerDay }, function(reply) {
+      root.reminderInFlight = false
+      if (!reply || reply.ok !== true) return
+      var result = reply.result && typeof reply.result === "object" ? reply.result : ({})
+      if (result.claimed === true)
+        root.sendReminder(Math.max(0, parseInt(result.due, 10) || 0))
+    })
+  }
+
+  function sendReminder(due) {
+    if (due <= 0) return
+    var body = due === 1 ? "1 lesson is due today" : due + " lessons are due today"
+    Quickshell.execDetached([
+      "omarchy-notification-send",
+      "--app-name", "Dev Digest",
+      "-g", "\u{f0219}",
+      "-u", "low",
+      "-t", "10000",
+      "Dev Digest", body,
+      "--exec", "omarchy-shell", "shell", "toggle", "jp.devdigest"
+    ])
   }
 
   function replyError(reply, fallback) {
@@ -344,6 +376,16 @@ Item {
     repeat: true
     running: root.connected && root.desktopEnabled
     onTriggered: root.loadNews(false)
+  }
+
+  // Re-check while the shell runs, so a session that crosses midnight still
+  // gets the reminder. The core still allows only one claim per local day.
+  Timer {
+    id: reminderTimer
+    interval: 15 * 60 * 1000
+    repeat: true
+    running: root.connected && root.notifyDaily
+    onTriggered: root.claimReminder()
   }
 
   Timer {
