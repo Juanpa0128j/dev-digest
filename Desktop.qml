@@ -199,7 +199,8 @@ Item {
               width: parent.width
               visible: root.reviews7d > 0 || root.streakDays > 0
               textFormat: Text.PlainText
-              text: String(root.reviews7d) + " reviews this week"
+              text: String(root.reviews7d)
+                + (root.reviews7d === 1 ? " review this week" : " reviews this week")
               color: root.tint.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.subtitle
