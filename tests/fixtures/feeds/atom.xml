@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Example Atom</title>
+  <id>https://example.org/feed</id>
+  <updated>2023-07-23T12:26:40Z</updated>
+  <link rel="alternate" href="https://example.org/"/>
+  <entry>
+    <id>https://example.org/alpha</id>
+    <title>Alpha entry</title>
+    <link rel="alternate" href="https://example.org/alpha"/>
+    <published>2023-07-23T12:26:40Z</published>
+    <updated>2023-07-24T00:00:00Z</updated>
+    <summary>Alpha summary</summary>
+  </entry>
+  <entry>
+    <id>https://example.org/beta</id>
+    <title>Beta entry</title>
+    <link rel="alternate" href="https://example.org/beta"/>
+    <updated>2023-06-01T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;Beta body&lt;/p&gt;</content>
+  </entry>
+</feed>

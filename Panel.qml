@@ -22,6 +22,11 @@ Panel {
   // Single source of truth, owned by the service plugin.
   property var service: null
 
+  // Two views in one card; Tab (or a click) swaps them.
+  property string tab: "lessons"
+  readonly property int unreadCount: root.service ? Math.max(0, root.service.unread || 0) : 0
+  readonly property real activeViewHeight: root.tab === "news" ? newsView.implicitHeight : lessonView.implicitHeight
+
   // Guarded so the panel renders before the bar is injected.
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
@@ -47,6 +52,9 @@ Panel {
 
   function open() {
     root.controller.show()
+    // Clear-on-open: the core marks every unseen item and returns the count
+    // from before marking, which Service turns into a 0 badge.
+    if (root.service) root.service.loadNews(true)
     // An answer in progress survives reopening; anything else starts over.
     if (root.awaitingReply || root.phase === "reading" || root.phase === "revealed") return
     root.reload()
@@ -59,6 +67,18 @@ Panel {
   function toggle() {
     if (root.opened) root.close()
     else root.open()
+  }
+
+  function setTab(name) {
+    if (name !== "lessons" && name !== "news") return
+    if (root.tab === name) return
+    root.tab = name
+    scroll.contentY = 0
+    // Opening the news tab with nothing cached pulls the list without
+    // touching the seen state.
+    if (name === "news" && root.service
+        && (!root.service.news || root.service.news.length === 0))
+      root.service.loadNews(false)
   }
 
   function reload() {
@@ -217,15 +237,32 @@ Panel {
 
     content: PanelKeyCatcher {
       id: keyCatcher
-      implicitHeight: view.implicitHeight
+      implicitHeight: contentColumn.implicitHeight
       anchors.fill: parent
-      onMoveRequested: function(dx, dy) { root.movePick(dx, dy) }
+      onMoveRequested: function(dx, dy) {
+        if (root.tab === "news") newsView.move(dy !== 0 ? dy : dx)
+        else root.movePick(dx, dy)
+      }
       onActivateRequested: {
+        if (root.tab === "news") {
+          newsView.activate()
+          return
+        }
         if (root.phase === "reading" && root.picked >= 0) root.check()
         else if (root.phase === "graded" || root.phase === "empty" || root.phase === "offline") root.reload()
       }
       onCloseRequested: root.close()
+      onTabRequested: function(direction) {
+        root.setTab(root.tab === "lessons" ? "news" : "lessons")
+      }
       onTextKey: function(t) {
+        if (root.tab === "news") {
+          // 1-4 are lesson shortcuts and intentionally do nothing here.
+          if (t === "r" || t === "R") {
+            if (root.service) root.service.refreshNews()
+          }
+          return
+        }
         if (t === "r" || t === "R") {
           root.reload()
           return
@@ -237,30 +274,110 @@ Panel {
         }
       }
 
-      Flickable {
-        id: scroll
-        anchors.fill: parent
-        contentWidth: width
-        contentHeight: view.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        interactive: contentHeight > height
+      Column {
+        id: contentColumn
+        width: parent.width
+        spacing: Style.space(8)
 
-        LessonView {
-          id: view
-          width: scroll.width
-          phase: root.phase
-          card: root.card
-          picked: root.picked
-          reveal: root.reveal
-          gradeResult: root.gradeResult
-          offlineNote: root.offlineNote
-          errorText: root.errorDetail
-          foreground: root.contentForeground
-          fontFamily: root.contentFontFamily
-          onOptionPicked: function(index) { root.pick(index) }
-          onGradeChosen: function(value) { root.grade(value) }
-          onRetryRequested: root.reload()
+        Row {
+          id: tabHeader
+          width: parent.width
+          spacing: Style.space(16)
+
+          Item {
+            width: lessonsLabel.implicitWidth
+            height: lessonsLabel.implicitHeight
+
+            Text {
+              id: lessonsLabel
+              textFormat: Text.PlainText
+              text: "LESSONS"
+              color: root.tab === "lessons" ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.letterSpacing: 1
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setTab("lessons")
+            }
+          }
+
+          Item {
+            width: newsLabels.implicitWidth
+            height: newsLabels.implicitHeight
+
+            Row {
+              id: newsLabels
+              spacing: Style.space(4)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "NEWS"
+                color: root.tab === "news" ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.5)
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                font.letterSpacing: 1
+              }
+
+              Text {
+                visible: root.unreadCount > 0
+                textFormat: Text.PlainText
+                text: String(root.unreadCount)
+                color: Commons.Color.accent
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.setTab("news")
+            }
+          }
+        }
+
+        Flickable {
+          id: scroll
+          width: parent.width
+          // The panel may be shorter than the lesson; cap the viewport so the
+          // body scrolls instead of being clipped by the popup.
+          height: Math.min(root.activeViewHeight, Style.space(520))
+          contentWidth: width
+          contentHeight: root.activeViewHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
+
+          LessonView {
+            id: lessonView
+            visible: root.tab === "lessons"
+            width: scroll.width
+            phase: root.phase
+            card: root.card
+            picked: root.picked
+            reveal: root.reveal
+            gradeResult: root.gradeResult
+            offlineNote: root.offlineNote
+            errorText: root.errorDetail
+            foreground: root.contentForeground
+            fontFamily: root.contentFontFamily
+            onOptionPicked: function(index) { root.pick(index) }
+            onGradeChosen: function(value) { root.grade(value) }
+            onRetryRequested: root.reload()
+          }
+
+          NewsView {
+            id: newsView
+            visible: root.tab === "news"
+            width: scroll.width
+            service: root.service
+            foreground: root.contentForeground
+            fontFamily: root.contentFontFamily
+          }
         }
       }
     }

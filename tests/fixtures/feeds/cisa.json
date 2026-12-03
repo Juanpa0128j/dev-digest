@@ -1,0 +1,28 @@
+{
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2024-0001",
+      "vendorProject": "Acme",
+      "product": "Router",
+      "vulnerabilityName": "Oldest Vulnerability",
+      "shortDescription": "an old bug",
+      "dateAdded": "2024-01-01"
+    },
+    {
+      "cveID": "CVE-2024-0003",
+      "vendorProject": "Acme",
+      "product": "Server",
+      "vulnerabilityName": "Newest Vulnerability",
+      "shortDescription": "a very bad bug",
+      "dateAdded": "2024-01-03"
+    },
+    {
+      "cveID": "CVE-2024-0002",
+      "vendorProject": "Acme",
+      "product": "Switch",
+      "vulnerabilityName": "Middle Vulnerability",
+      "shortDescription": "a bad bug",
+      "dateAdded": "2024-01-02"
+    }
+  ]
+}

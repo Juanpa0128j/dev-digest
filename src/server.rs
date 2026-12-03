@@ -13,9 +13,11 @@ use tokio::io::{
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::dispatch::handle_line;
+use crate::news;
 use crate::protocol::{self, Response};
 use crate::socket::{self, SocketGuard};
 use crate::state::{AppState, now_ms};
@@ -24,6 +26,7 @@ pub async fn run_uds(
     socket_path: &Path,
     idle_exit: Duration,
     state: Arc<AppState>,
+    refresh_rx: UnboundedReceiver<()>,
 ) -> anyhow::Result<()> {
     let Some(listener) = socket::bind(socket_path).await? else {
         eprintln!(
@@ -36,7 +39,11 @@ pub async fn run_uds(
         .with_context(|| format!("cannot set permissions on {}", socket_path.display()))?;
     let _guard = SocketGuard::new(socket_path.to_path_buf());
     tracing::info!(path = %socket_path.display(), "listening");
-    serve_uds(listener, idle_exit, state).await
+    let news_handle =
+        news::spawn(Arc::clone(&state), refresh_rx, Duration::from_secs(15 * 60)).await;
+    let result = serve_uds(listener, idle_exit, state).await;
+    news_handle.abort();
+    result
 }
 
 pub async fn run_stdio(state: Arc<AppState>) -> anyhow::Result<()> {

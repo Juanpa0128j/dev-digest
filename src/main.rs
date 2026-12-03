@@ -2,6 +2,8 @@
 
 mod corpus;
 mod dispatch;
+mod feeds;
+mod news;
 mod protocol;
 mod scheduler;
 mod server;
@@ -16,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
 use crate::state::AppState;
@@ -136,7 +139,29 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         );
     }
 
-    let state = Arc::new(AppState::new(protocol::VERSION, store, cli.corpus));
+    let client = reqwest::Client::builder()
+        .user_agent("devdigest/0.1 (+https://github.com/jp/devdigest)")
+        .timeout(Duration::from_secs(15))
+        .build()
+        .context("cannot build the HTTP client")?;
+    let (refresh_tx, refresh_rx): (
+        Option<mpsc::UnboundedSender<()>>,
+        Option<mpsc::UnboundedReceiver<()>>,
+    ) = if cli.stdio {
+        // --stdio is the offline path: no background network and no refresher.
+        (None, None)
+    } else {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    };
+
+    let state = Arc::new(AppState::new(
+        protocol::VERSION,
+        store,
+        cli.corpus,
+        client,
+        refresh_tx,
+    ));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -145,7 +170,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         if cli.stdio {
             server::run_stdio(state).await
         } else {
-            server::run_uds(&cli.socket, Duration::from_secs(cli.idle_exit), state).await
+            let refresh_rx = refresh_rx.expect("UDS mode always has a refresher");
+            server::run_uds(
+                &cli.socket,
+                Duration::from_secs(cli.idle_exit),
+                state,
+                refresh_rx,
+            )
+            .await
         }
     })
 }

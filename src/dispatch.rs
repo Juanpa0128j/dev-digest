@@ -31,6 +31,17 @@ struct CardIdParams {
     card_id: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct FeedListParams {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    mark_seen: Option<bool>,
+}
+
+const DEFAULT_FEED_LIMIT: i64 = 30;
+const MAX_FEED_LIMIT: i64 = 100;
+
 /// Never panics, never blocks.
 pub fn handle_line(state: &AppState, line: &str) -> Response {
     let request = match protocol::parse_line(line) {
@@ -125,6 +136,25 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
             Ok(stats) => Response::ok(request.id, json!(stats)),
             Err(err) => store_error(request.id, err),
         },
+        "feed.list" => {
+            let params: FeedListParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            let limit = params
+                .limit
+                .unwrap_or(DEFAULT_FEED_LIMIT)
+                .clamp(1, MAX_FEED_LIMIT) as u32;
+            match state.feed_list(limit, params.mark_seen.unwrap_or(false), now_ms()) {
+                Ok((items, unread)) => {
+                    Response::ok(request.id, json!({"items": items, "unread": unread}))
+                }
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "feed.refresh" => Response::ok(request.id, json!({"accepted": state.request_refresh()})),
         method => Response::err(
             request.id,
             protocol::UNKNOWN_METHOD,
@@ -180,6 +210,8 @@ mod tests {
             "0.1.0",
             crate::store::Store::open_in_memory().expect("in-memory store"),
             PathBuf::from("/nonexistent"),
+            reqwest::Client::new(),
+            None,
         ))
     }
 
@@ -193,6 +225,8 @@ mod tests {
         assert_eq!(result["caps"][2], "state.get");
         assert_eq!(result["caps"][4], "lesson.reveal");
         assert_eq!(result["caps"][5], "lesson.grade");
+        assert_eq!(result["caps"][7], "feed.list");
+        assert_eq!(result["caps"][8], "feed.refresh");
     }
 
     #[test]
@@ -271,5 +305,19 @@ mod tests {
             response.error.expect("error body").code,
             protocol::INVALID_PARAMS
         );
+    }
+
+    #[test]
+    fn feed_list_is_empty_on_a_fresh_store() {
+        let response = handle_line(&state(), r#"{"v":1,"id":6,"method":"feed.list"}"#);
+        let result = response.result.expect("feed.list result");
+        assert_eq!(result["items"], json!([]));
+        assert_eq!(result["unread"], 0);
+    }
+
+    #[test]
+    fn feed_refresh_is_rejected_without_a_refresher() {
+        let response = handle_line(&state(), r#"{"v":1,"id":7,"method":"feed.refresh"}"#);
+        assert_eq!(response.result.expect("result")["accepted"], false);
     }
 }

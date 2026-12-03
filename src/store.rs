@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::corpus::{self, Lesson, Snippet};
+use crate::news::SourceSpec;
 use crate::scheduler::{self, Grade, Schedule};
 
-const SCHEMA_VERSION: i64 = 1;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 const SCHEMA_V1: &str = "
@@ -48,6 +48,32 @@ CREATE TABLE reviews(
 );
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
+
+const SCHEMA_V2: &str = "
+CREATE TABLE sources(
+    id TEXT PRIMARY KEY,
+    etag TEXT,
+    last_modified TEXT,
+    last_fetch_ms INTEGER NOT NULL DEFAULT 0,
+    last_ok_ms INTEGER,
+    last_error TEXT
+);
+CREATE TABLE items(
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    published_at_ms INTEGER NOT NULL,
+    fetched_at_ms INTEGER NOT NULL,
+    weight REAL NOT NULL,
+    seen_at_ms INTEGER
+);
+CREATE INDEX items_published ON items(published_at_ms DESC);
+CREATE INDEX items_unseen ON items(seen_at_ms) WHERE seen_at_ms IS NULL;
+";
+
+const MIGRATIONS: [(i64, &str); 2] = [(1, SCHEMA_V1), (2, SCHEMA_V2)];
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -135,6 +161,28 @@ pub struct Reveal {
     pub explain: String,
 }
 
+/// One news row as the panel sees it. `age_sec` is computed per request.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Item {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub url: String,
+    pub summary: String,
+    pub published_at_ms: i64,
+    pub age_sec: i64,
+    pub weight: f64,
+}
+
+/// Per-source conditional-GET cache and scheduling state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceCache {
+    pub id: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_fetch_ms: i64,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -166,13 +214,15 @@ impl Store {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version >= SCHEMA_VERSION {
-            return Ok(());
+        for (target, sql) in MIGRATIONS {
+            if version >= target {
+                continue;
+            }
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", target)?;
+            tx.commit()?;
         }
-        let tx = self.conn.transaction()?;
-        tx.execute_batch(SCHEMA_V1)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -478,6 +528,190 @@ impl Store {
         )?;
         Ok(count as u64)
     }
+
+    /// All sources with their cache, whether due or not.
+    pub fn all_sources(&self, specs: &[SourceSpec]) -> Result<Vec<SourceCache>> {
+        let mut caches = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let cache = self
+                .conn
+                .query_row(
+                    "SELECT etag, last_modified, last_fetch_ms FROM sources WHERE id = ?1",
+                    [spec.id],
+                    |row| {
+                        Ok(SourceCache {
+                            id: spec.id.to_string(),
+                            etag: row.get(0)?,
+                            last_modified: row.get(1)?,
+                            last_fetch_ms: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or_else(|| SourceCache {
+                    id: spec.id.to_string(),
+                    ..SourceCache::default()
+                });
+            caches.push(cache);
+        }
+        Ok(caches)
+    }
+
+    /// Sources whose own poll interval has elapsed. Unknown sources are due.
+    pub fn due_sources(&self, specs: &[SourceSpec], now_ms: i64) -> Result<Vec<SourceCache>> {
+        Ok(self
+            .all_sources(specs)?
+            .into_iter()
+            .filter(|cache| {
+                let spec = specs
+                    .iter()
+                    .find(|spec| spec.id == cache.id)
+                    .expect("a cache came from these specs");
+                now_ms.saturating_sub(cache.last_fetch_ms) >= spec.every_secs.saturating_mul(1000)
+            })
+            .collect())
+    }
+
+    /// Record a successful fetch and its items in one transaction. A story that
+    /// is already stored keeps its `seen_at_ms`.
+    pub fn ingest(
+        &mut self,
+        source_id: &str,
+        items: &[Item],
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        fetched_at_ms: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO sources (id, etag, last_modified, last_fetch_ms, last_ok_ms, last_error)
+             VALUES (?1, ?2, ?3, ?4, ?4, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                 etag = excluded.etag,
+                 last_modified = excluded.last_modified,
+                 last_fetch_ms = excluded.last_fetch_ms,
+                 last_ok_ms = excluded.last_ok_ms,
+                 last_error = NULL",
+            params![source_id, etag, last_modified, fetched_at_ms],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO items (id, source, url, title, summary, published_at_ms, fetched_at_ms, weight)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                     title = excluded.title,
+                     summary = excluded.summary,
+                     published_at_ms = excluded.published_at_ms,
+                     weight = excluded.weight",
+            )?;
+            for item in items {
+                stmt.execute(params![
+                    item.id,
+                    item.source,
+                    item.url,
+                    item.title,
+                    item.summary,
+                    item.published_at_ms,
+                    fetched_at_ms,
+                    item.weight,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keep the previous items and cache; only the failure and poll time change.
+    pub fn record_source_error(
+        &mut self,
+        source_id: &str,
+        message: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sources (id, last_fetch_ms, last_error) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                 last_fetch_ms = excluded.last_fetch_ms,
+                 last_error = excluded.last_error",
+            params![source_id, now_ms, message],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_items(&self, limit: u32, now_ms: i64) -> Result<Vec<Item>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source, url, title, summary, published_at_ms, weight
+             FROM items
+             ORDER BY published_at_ms DESC, weight DESC, id ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |row| {
+            let published_at_ms: i64 = row.get(5)?;
+            Ok(Item {
+                id: row.get(0)?,
+                source: row.get(1)?,
+                url: row.get(2)?,
+                title: row.get(3)?,
+                summary: row.get(4)?,
+                published_at_ms,
+                age_sec: now_ms.saturating_sub(published_at_ms).max(0) / 1000,
+                weight: row.get(6)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
+    /// Unseen items published in the last seven days.
+    pub fn unread_count(&self, now_ms: i64) -> Result<u64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM items
+             WHERE seen_at_ms IS NULL AND published_at_ms >= ?1",
+            [now_ms - 7 * DAY_MS],
+            |row| row.get(0),
+        )?;
+        Ok(count as u64)
+    }
+
+    pub fn mark_seen(&mut self, now_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE items SET seen_at_ms = ?1 WHERE seen_at_ms IS NULL",
+            [now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Drop old rows, then cap per source and overall. Returns rows removed.
+    pub fn prune(&mut self, now_ms: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut removed = 0;
+        removed += tx.execute(
+            "DELETE FROM items WHERE published_at_ms < ?1",
+            [now_ms - 30 * DAY_MS],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM items WHERE id NOT IN (
+                 SELECT id FROM (
+                     SELECT id, ROW_NUMBER() OVER (
+                         PARTITION BY source
+                         ORDER BY published_at_ms DESC, weight DESC, id ASC
+                     ) AS rn
+                     FROM items
+                 ) WHERE rn <= 100
+             )",
+            [],
+        )?;
+        removed += tx.execute(
+            "DELETE FROM items WHERE id NOT IN (
+                 SELECT id FROM items
+                 ORDER BY published_at_ms DESC, weight DESC, id ASC
+                 LIMIT 1000
+             )",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(removed)
+    }
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {
@@ -663,5 +897,286 @@ mod tests {
             .load_corpus(PathBuf::from("/no/such/corpus").as_path())
             .unwrap();
         assert_eq!(stats, LoadStats::default());
+    }
+
+    fn item(source: &str, n: u64, published_at_ms: i64) -> Item {
+        Item {
+            id: format!("{source}-{n:04}"),
+            source: source.to_string(),
+            title: format!("title {n}"),
+            url: format!("https://example.com/{source}/{n}"),
+            summary: format!("summary {n}"),
+            published_at_ms,
+            age_sec: 0,
+            weight: 1.0,
+        }
+    }
+
+    fn spec(id: &'static str, every_secs: i64) -> SourceSpec {
+        SourceSpec {
+            id,
+            kind: "rss",
+            url: "https://example.com/feed",
+            every_secs,
+            weight: 1.0,
+        }
+    }
+
+    #[test]
+    fn schema_migrates_to_version_two() {
+        let store = Store::open_in_memory().unwrap();
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let sources: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sources, 0);
+    }
+
+    #[test]
+    fn migrates_a_version_one_database_without_losing_cards() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute(
+            "INSERT INTO cards
+             (id, track, concept, source_url, content_hash, lesson_json, active, updated_at_ms)
+             VALUES ('rust.old', 'rust', 'Old', 'https://example.com', 'hash', '{}', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let store = Store::from_conn(conn, false).unwrap();
+        let version: i64 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let cards: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(cards, 1);
+        let items: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(items, 0);
+    }
+
+    #[test]
+    fn ingest_dedupes_by_id_and_updates_the_row() {
+        let mut store = Store::open_in_memory().unwrap();
+        let first = item("hn", 1, NOW);
+        store
+            .ingest(
+                "hn",
+                std::slice::from_ref(&first),
+                Some("\"v1\""),
+                None,
+                NOW,
+            )
+            .unwrap();
+
+        let mut updated = first.clone();
+        updated.title = "renamed".to_string();
+        updated.summary = "new summary".to_string();
+        store
+            .ingest("hn", &[updated], Some("\"v2\""), None, NOW + 1_000)
+            .unwrap();
+
+        let rows = store.list_items(10, NOW + 1_000).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, first.id);
+        assert_eq!(rows[0].title, "renamed");
+        assert_eq!(rows[0].summary, "new summary");
+
+        let due = store.due_sources(&[spec("hn", 900)], NOW + 1_000).unwrap();
+        assert!(due.is_empty());
+    }
+
+    #[test]
+    fn seen_survives_a_reingest() {
+        let mut store = Store::open_in_memory().unwrap();
+        let entry = item("hn", 1, NOW);
+        store
+            .ingest("hn", std::slice::from_ref(&entry), None, None, NOW)
+            .unwrap();
+        store.mark_seen(NOW + 1_000).unwrap();
+
+        let mut updated = entry.clone();
+        updated.title = "changed".to_string();
+        store
+            .ingest("hn", &[updated], None, None, NOW + 2_000)
+            .unwrap();
+
+        let seen: Option<i64> = store
+            .conn
+            .query_row(
+                "SELECT seen_at_ms FROM items WHERE id = ?1",
+                [&entry.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(seen, Some(NOW + 1_000));
+    }
+
+    #[test]
+    fn unread_counts_only_the_last_seven_days_until_marked() {
+        let mut store = Store::open_in_memory().unwrap();
+        let recent = vec![item("hn", 1, NOW - DAY_MS), item("hn", 2, NOW - 2 * DAY_MS)];
+        let old = item("hn", 3, NOW - 8 * DAY_MS);
+        store.ingest("hn", &recent, None, None, NOW).unwrap();
+        store.ingest("cisa", &[old], None, None, NOW).unwrap();
+
+        assert_eq!(store.unread_count(NOW).unwrap(), 2);
+        store.mark_seen(NOW).unwrap();
+        assert_eq!(store.unread_count(NOW).unwrap(), 0);
+    }
+
+    #[test]
+    fn list_items_orders_by_published_then_weight() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut heavy = item("hn", 1, NOW);
+        heavy.weight = 1.25;
+        let light = item("hn", 2, NOW);
+        let newest = item("hn", 3, NOW + 1_000);
+        store
+            .ingest(
+                "hn",
+                &[heavy.clone(), light.clone(), newest.clone()],
+                None,
+                None,
+                NOW,
+            )
+            .unwrap();
+
+        let rows = store.list_items(10, NOW).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![newest.id.as_str(), heavy.id.as_str(), light.id.as_str()]
+        );
+        assert_eq!(rows[0].age_sec, 0);
+        assert_eq!(rows[1].age_sec, 0);
+    }
+
+    #[test]
+    fn prune_drops_old_items_and_keeps_the_newest_hundred_per_source() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut items = Vec::new();
+        for n in 0..120 {
+            items.push(item("hn", n, NOW - 60_000 + n as i64));
+        }
+        items.push(item("hn", 999, NOW - 40 * DAY_MS));
+        items.push(item("cisa", 1, NOW - 1_000));
+        store.ingest("hn", &items, None, None, NOW).unwrap();
+        store
+            .ingest("cisa", &[item("cisa", 1, NOW - 1_000)], None, None, NOW)
+            .unwrap();
+
+        store.prune(NOW).unwrap();
+
+        let hn: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE source = 'hn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hn, 100);
+        let oldest_kept: i64 = store
+            .conn
+            .query_row(
+                "SELECT MIN(published_at_ms) FROM items WHERE source = 'hn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(oldest_kept, NOW - 60_000 + 20);
+        let cisa: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE source = 'cisa'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cisa, 1);
+    }
+
+    #[test]
+    fn due_sources_honours_each_poll_interval() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            store
+                .due_sources(&[spec("fast", 900), spec("slow", 3600)], NOW)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        store
+            .ingest("fast", &[item("fast", 1, NOW)], None, None, NOW)
+            .unwrap();
+        store
+            .ingest("slow", &[item("slow", 1, NOW)], None, None, NOW)
+            .unwrap();
+
+        let due = store
+            .due_sources(&[spec("fast", 900), spec("slow", 3600)], NOW + 901_000)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "fast");
+        let due = store
+            .due_sources(&[spec("fast", 900), spec("slow", 3600)], NOW + 3_601_000)
+            .unwrap();
+        assert_eq!(due.len(), 2);
+    }
+
+    #[test]
+    fn all_sources_includes_sources_that_are_not_due() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.ingest("fast", &[], None, None, NOW).unwrap();
+        let specs = [spec("fast", 900)];
+        assert!(store.due_sources(&specs, NOW + 1_000).unwrap().is_empty());
+        assert_eq!(store.all_sources(&specs).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn source_error_keeps_the_cache_and_items() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .ingest(
+                "hn",
+                &[item("hn", 1, NOW)],
+                Some("\"etag\""),
+                Some("yesterday"),
+                NOW,
+            )
+            .unwrap();
+        store
+            .record_source_error("hn", "timed out", NOW + 900_000)
+            .unwrap();
+
+        let cache = &store
+            .due_sources(&[spec("hn", 900)], NOW + 900_000)
+            .unwrap();
+        assert!(cache.is_empty());
+        let (etag, error): (Option<String>, Option<String>) = store
+            .conn
+            .query_row(
+                "SELECT etag, last_error FROM sources WHERE id = 'hn'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(etag.as_deref(), Some("\"etag\""));
+        assert_eq!(error.as_deref(), Some("timed out"));
+        assert_eq!(store.list_items(10, NOW).unwrap().len(), 1);
     }
 }

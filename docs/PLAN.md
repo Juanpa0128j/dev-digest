@@ -147,13 +147,27 @@ exist on day one. Upgrading later is a contained change.
 
 | Surface | Kind | Behavior |
 |---|---|---|
-| Bar widget | `bar-widget` | glyph, due badge, left = panel, right = refresh |
-| Panel | loaded by the widget | lesson reader, grades 1–4, news list, keyboard driven |
+| Bar widget | `bar-widget` | glyph, due badge, tooltip with due + unread, left = panel, right = refresh |
+| Panel | loaded by the widget | two tabs: lesson reader and news list, keyboard driven |
 | Desktop card | `panel` (later) | dashboard grid on `WlrLayer.Bottom`, empty input mask |
 | Notification | `omarchy-notification-send` | max 1/day, opt-in, action opens the panel |
 
 The desktop surface takes no input by design (`mask: Region {}`, `exclusiveZone: 0`).
 Interaction belongs in the panel; the wallpaper stays readable.
+
+## News pipeline
+
+Eleven fixed, keyless sources (see `docs/FEEDS.md`): Hacker News, Lobsters, CISA
+KEV, Krebs, The Record, BleepingComputer, LWN, the Rust blog, Simon Willison,
+the Hugging Face blog and arXiv cs.AI. The refresher wakes every 15 minutes and
+fetches only the sources that are due; slow sources (CISA 6h, arXiv 60m) are
+throttled independently.
+
+Conditional GET with ETag/Last-Modified, a 5 MiB body cap, at most four fetches
+in flight, a per-source failure that keeps the previous items, and dedupe by the
+SHA-256 of a canonicalised URL. Unread means "unseen and published in the last
+seven days"; opening the panel marks the batch seen, which is the model the user
+chose.
 
 ## Milestones
 
@@ -162,9 +176,9 @@ Interaction belongs in the panel; the wallpaper stays readable.
 | M0 | manifest, service, bar widget, panel shell | plugin discovery, kinds, hot reload, bar settings | done |
 | M1 | daemon: UDS, NDJSON, hello/ping/state.get, idle exit | tokio, serde, error types, socket lifecycle | done |
 | M2 | corpus loader, SQLite, SM-2, lesson.next/grade | data modeling, pure functions, unit tests | done |
-| M3 | panel: lesson reader, grading keys | QML models, focus, theme tokens | next |
-| M4 | news pipeline: RSS/Atom, ETag cache, ranking | traits, reqwest, rusqlite, integration tests | |
-| M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | |
+| M3 | panel: lesson reader, grading keys | QML models, focus, theme tokens | done |
+| M4 | news pipeline: RSS/Atom, ETag cache, ranking | traits, reqwest, rusqlite, integration tests | done |
+| M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | next |
 | M6 | notifications, install polish, validate, README | packaging, supply chain | |
 
 ## Decisions

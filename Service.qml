@@ -32,6 +32,17 @@ Item {
   property int due: 0
   property int unread: 0
   property int staleSec: 0
+  // News snapshot. `unread` counts unseen items over the last 7 days.
+  property var news: []
+  property bool newsLoading: false
+  property bool newsRefreshing: false
+  property string newsError: ""
+  property int newsEmptyRetries: 0
+  // Guards the unread count against replies that were already in flight when
+  // the panel cleared it with mark_seen.
+  property int newsSeq: 0
+  property int unreadClearSeq: 0
+  property real unreadHoldUntil: 0
   property string coreVersion: ""
   property string lastError: ""
   property bool coreBuilt: false
@@ -78,7 +89,8 @@ Item {
     else method = ""
 
     var listener = root.listeners[msg.id]
-    if (listener !== undefined) delete root.listeners[msg.id]
+    var hasListener = listener !== undefined
+    if (hasListener) delete root.listeners[msg.id]
 
     if (msg.ok === false) {
       var err = msg.error
@@ -110,10 +122,18 @@ Item {
       handshakeGuard.stop()
       root.refresh()
       root.loadNext()
+      root.loadNews(false)
     } else if (method === "state.get") {
       root.due = Math.max(0, parseInt(result.due, 10) || 0)
-      root.unread = Math.max(0, parseInt(result.unread, 10) || 0)
+      // A state.get sent before the panel's mark_seen can land afterwards;
+      // ignore its unread for a moment so it cannot resurrect the badge.
+      if (Date.now() >= root.unreadHoldUntil)
+        root.unread = Math.max(0, parseInt(result.unread, 10) || 0)
       root.staleSec = Math.max(0, parseInt(result.stale_sec, 10) || 0)
+    } else if (method === "feed.list" && !hasListener) {
+      root.applyNewsResult(result, false)
+    } else if (method === "feed.refresh" && !hasListener) {
+      root.applyRefreshResult(result)
     } else if (method === "lesson.next") {
       var card = result.card && typeof result.card === "object" ? result.card : ({})
       root.nextConcept = String(card.concept || "")
@@ -131,6 +151,86 @@ Item {
     if (root.connected) root.request("lesson.next", { new_per_day: root.newPerDay })
   }
 
+  function replyError(reply, fallback) {
+    var error = reply && reply.error ? reply.error : null
+    var text = error ? String(error.message || error.code || "") : ""
+    return text !== "" ? text : fallback
+  }
+
+  // Feed handling. `markSeen` is true only on panel open; the count in that
+  // reply is the one from before clearing, so the local badge goes to zero.
+  function loadNews(markSeen) {
+    if (!root.connected) return
+    var marking = markSeen === true
+    root.newsLoading = true
+    var seq = ++root.newsSeq
+    if (marking) root.unreadClearSeq = seq
+    root.request("feed.list", { limit: 30, mark_seen: marking }, function(reply) {
+      var latest = seq === root.newsSeq
+      if (latest) root.newsLoading = false
+      if (!reply || reply.ok !== true) {
+        if (latest) root.newsError = root.replyError(reply, "could not load news")
+        return
+      }
+      var result = reply.result && typeof reply.result === "object" ? reply.result : ({})
+      if (latest) {
+        root.news = Array.isArray(result.items) ? result.items : []
+        root.newsError = ""
+        if (root.news.length > 0) {
+          root.newsEmptyRetries = 0
+        } else if (root.newsEmptyRetries < 3) {
+          // The daemon's first refresh may still be in flight; retry briefly
+          // instead of showing "No news yet" for a full minute.
+          root.newsEmptyRetries += 1
+          newsEmptyTimer.restart()
+        }
+      }
+      if (marking) {
+        root.unread = 0
+        root.unreadHoldUntil = Date.now() + 5000
+      } else if (seq > root.unreadClearSeq && Date.now() >= root.unreadHoldUntil) {
+        root.unread = Math.max(0, parseInt(result.unread, 10) || 0)
+      }
+    })
+  }
+
+  // No-listener fallback for a feed.list reply that the service did not ask
+  // for itself.
+  function applyNewsResult(result, marking) {
+    if (!result || typeof result !== "object") result = ({})
+    root.news = Array.isArray(result.items) ? result.items : []
+    if (marking === true) {
+      root.unread = 0
+      root.unreadHoldUntil = Date.now() + 5000
+    } else if (Date.now() >= root.unreadHoldUntil) {
+      root.unread = Math.max(0, parseInt(result.unread, 10) || 0)
+    }
+    root.newsError = ""
+  }
+
+  function refreshNews() {
+    if (!root.connected) return
+    root.newsError = ""
+    root.request("feed.refresh", {}, function(reply) {
+      if (!reply || reply.ok !== true) {
+        root.newsRefreshing = false
+        root.newsError = root.replyError(reply, "could not refresh news")
+        return
+      }
+      root.applyRefreshResult(reply.result && typeof reply.result === "object" ? reply.result : ({}))
+    })
+  }
+
+  function applyRefreshResult(result) {
+    if (result && result.accepted === true) {
+      root.newsRefreshing = true
+      newsRetryTimer.restart()
+    } else {
+      root.newsRefreshing = false
+      root.loadNews(false)
+    }
+  }
+
   // Connect first; start the binary only after a failed connect. A stale
   // socket file survives a killed daemon and still answers `test -S`, so the
   // file's existence is never treated as proof that the core is alive.
@@ -145,6 +245,11 @@ Item {
     root.connected = false
     root.pending = ({})
     root.listeners = ({})
+    root.newsLoading = false
+    root.newsRefreshing = false
+    root.newsEmptyRetries = 0
+    newsRetryTimer.stop()
+    newsEmptyTimer.stop()
     if (root.connecting) {
       root.connecting = false
       root.startCore()
@@ -200,6 +305,35 @@ Item {
     interval: root.backoffMs
     repeat: false
     onTriggered: root.attempt()
+  }
+
+  // A refresh is accepted asynchronously; give the fetches a few seconds,
+  // then pull the list again. On disconnect the stop in onTransportDown wins.
+  Timer {
+    id: newsRetryTimer
+    interval: 4000
+    repeat: false
+    onTriggered: {
+      root.newsRefreshing = false
+      root.loadNews(false)
+    }
+  }
+
+  // No server push: poll the snapshot while the link is up. It deliberately
+  // does not reload the news list, so a poll cannot move the reading cursor.
+  Timer {
+    id: newsPollTimer
+    interval: 60000
+    repeat: true
+    running: root.connected
+    onTriggered: root.refresh()
+  }
+
+  Timer {
+    id: newsEmptyTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.loadNews(false)
   }
 
   // The core answers hello in milliseconds. A link still silent after two

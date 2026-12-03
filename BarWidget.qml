@@ -16,11 +16,16 @@ BarWidget {
   readonly property bool built: !!core && core.coreBuilt === true
   readonly property int due: core ? core.due : 0
   readonly property bool dueVisible: showDue && due > 0
+  readonly property int unread: core ? Math.max(0, core.unread || 0) : 0
 
-  readonly property string tooltip: !core || !built ? "Dev Digest — core not built"
-    : !linked ? "Dev Digest — offline"
-    : due > 0 ? "Dev Digest — " + due + " due"
-    : "Dev Digest"
+  readonly property string tooltip: {
+    if (!core || !built) return "Dev Digest — core not built"
+    if (!linked) return "Dev Digest — offline"
+    var parts = []
+    if (due > 0) parts.push(due + " due")
+    if (unread > 0) parts.push(unread + " new")
+    return parts.length > 0 ? "Dev Digest — " + parts.join(" · ") : "Dev Digest"
+  }
 
   // Shape contract for shell.summon/hide/toggle routing: Bar.findPanelWidget
   // requires open/close/opened on the bar-widget root.
@@ -43,7 +48,9 @@ BarWidget {
   }
 
   function refresh() {
-    if (root.core) root.core.refresh()
+    if (!root.core) return
+    root.core.refresh()
+    if (typeof root.core.refreshNews === "function") root.core.refreshNews()
   }
 
   function injectPanel() {
