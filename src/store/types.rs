@@ -1,0 +1,114 @@
+//! Public store types.
+
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::corpus::{Lesson, Snippet};
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("unknown card: {0}")]
+    UnknownCard(String),
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LoadStats {
+    pub loaded: usize,
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub skipped: usize,
+}
+
+/// Public card shape. Answer and explain are deliberately absent.
+#[derive(Debug, Clone, Serialize)]
+pub struct Card {
+    pub id: String,
+    pub track: String,
+    pub concept: String,
+    pub body: String,
+    pub snippet: Snippet,
+    pub question: PublicQuestion,
+    pub source_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicQuestion {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub prompt: String,
+    pub options: Vec<String>,
+}
+
+impl Card {
+    pub(super) fn from_lesson(lesson: &Lesson) -> Self {
+        Self {
+            id: lesson.id.clone(),
+            track: lesson.track.clone(),
+            concept: lesson.concept.clone(),
+            body: lesson.body.clone(),
+            snippet: lesson.snippet.clone(),
+            question: PublicQuestion {
+                kind: lesson.question.kind.clone(),
+                prompt: lesson.question.prompt.clone(),
+                options: lesson.question.options.clone(),
+            },
+            source_url: lesson.source.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NextLesson {
+    pub card: Card,
+    pub due: u64,
+    pub new_remaining: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GradeResult {
+    pub answer: i64,
+    pub explain: String,
+    pub due: u64,
+    pub next_due_ms: i64,
+    pub interval_days: i64,
+    pub ease: f64,
+}
+
+/// The answer, for a reader that grades in a second step. Recording a review
+/// stays in `grade`; revealing never mutates anything.
+#[derive(Debug, Clone, Serialize)]
+pub struct Reveal {
+    pub answer: i64,
+    pub explain: String,
+}
+
+/// One news row as the panel sees it. `age_sec` is computed per request.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Item {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub url: String,
+    pub summary: String,
+    pub published_at_ms: i64,
+    pub age_sec: i64,
+    pub weight: f64,
+}
+
+/// Per-source conditional-GET cache and scheduling state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceCache {
+    pub id: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_fetch_ms: i64,
+}
