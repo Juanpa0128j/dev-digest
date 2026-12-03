@@ -1,0 +1,188 @@
+# Dev Digest — architecture of record
+
+Date: 2026-12-03
+Status: v1 in progress
+
+## What it is
+
+An Omarchy shell plugin (`jp.devdigest`) that teaches software engineering, Rust, C/C++,
+Python and AI in short daily lessons, and surfaces software/security/AI news.
+
+Two halves, deliberately separated:
+
+- **The shell plugin** (`manifest.json`, `Service.qml`, `BarWidget.qml`, `Panel.qml`,
+  later `Desktop.qml`) — QML, loaded into the long-lived `omarchy-shell` process.
+- **The core** (`src/`, binary `devdigest-core`) — a Rust daemon that does the network,
+  parsing, scheduling and storage work.
+
+## Why Rust is beside the QML, not inside it
+
+An Omarchy plugin is QML. The shell does not load native code, and it should not:
+every line of QML runs unsandboxed inside the process that draws the whole desktop.
+A panic, a blocking request or a runaway loop there takes the bar down with it.
+
+So the split is a safety boundary first and a language choice second:
+
+```
+omarchy-shell
+  └── jp.devdigest (QML)
+        ├── Service.qml      owns the socket, spawns the core, caches snapshot
+        ├── BarWidget.qml    one glyph + due count, opens the panel
+        └── Panel.qml        lesson reader / grading / news
+              │
+              │ NDJSON over a Unix socket, 0600, same UID only
+              ▼
+        devdigest-core (Rust)
+              ├── tokio        async accept loop + per-connection tasks
+              ├── rusqlite     WAL state, migrations
+              ├── reqwest      feeds, ETag/Last-Modified caching
+              └── feed-rs      RSS / Atom / JSON Feed
+```
+
+## Process model
+
+- The shell never starts the core at login. `Service.qml` tries to connect; on a missing
+  socket it spawns the binary, then connects.
+- One instance only. `devdigest-core` binds the socket; if the path is taken and a
+  connect succeeds, it exits 0. If the connect is refused, the socket is stale and is
+  replaced.
+- Idle exit after 90s with no clients. The shell dying closes the socket, which is the
+  common case and needs no special handling.
+- If the binary has never been built, the UI says so. It does not loop-spawn.
+
+This is the same lifecycle anishfn's Widgets plugin documents for its companion, and the
+same shape Omarchy's own Agents plugin uses with its Python collectors: expensive work
+lives in a separate process with its own lifetime.
+
+## Wire protocol (v1)
+
+Newline-delimited JSON. One request, one response. Server events are unsolicited.
+
+```json
+{"v":1,"id":1,"method":"hello","params":{}}
+{"id":1,"ok":true,"result":{"name":"devdigest-core","version":"0.1.0","protocol":1,"caps":["hello","ping","state.get"],"pid":4242,"started_at_ms":1764740000000}}
+{"event":"feed.updated","data":{"new":7}}
+```
+
+Errors:
+
+```json
+{"id":2,"ok":false,"error":{"code":"unknown_method","message":"no such method: nope"}}
+```
+
+Rules: `id` may be null only for a request that could not be parsed; `v` must be 1;
+unknown params are ignored; a bad line never kills the connection.
+
+### Methods
+
+| Method | Params | Result | When |
+|---|---|---|---|
+| `hello` | — | name, version, protocol, caps, pid, started_at_ms | M1 |
+| `ping` | — | `{pong: true, now_ms}` | M1 |
+| `state.get` | — | `{due, unread, stale_sec, core_version, uptime_sec}` | M1 |
+| `lesson.next` | — | next due card + queue depth | M2 |
+| `lesson.reveal` | `{card_id}` | answer + explanation, records nothing | M3 |
+| `lesson.grade` | `{card_id, grade, elapsed_ms}` | updated schedule | M2 |
+| `feed.list` | `{limit, since}` | ranked items | M4 |
+| `feed.refresh` | — | refresh accepted | M4 |
+
+Requests are capped at 1 MiB per line (`line_too_long` past that), and a bad
+line never closes the connection.
+
+## Storage
+
+`$XDG_STATE_HOME/omarchy/devdigest/state.db`, SQLite, WAL, `PRAGMA user_version`
+for migrations.
+
+```
+cards(id, track, concept, source_url, content_hash, lesson_json,
+      active, updated_at_ms)
+schedule(card_id PK, ease, interval_days, reps, lapses,
+         due_at_ms, first_reviewed_at_ms, last_reviewed_at_ms)
+reviews(id, card_id, grade, elapsed_ms, reviewed_at_ms,
+        ease_after, interval_after)              -- append-only
+items(id, source, url_hash, title, summary, published_at, fetched_at, score)  -- M4
+meta(key, value)
+```
+
+The lesson itself is stored as JSON so a schema change to a lesson does not
+need a migration; only the scheduling columns are relational. Reviews are
+never rewritten, and schedule is derived from them, so a scheduler change can
+replay history without losing data.
+
+## Learning model
+
+A card is a 60–90 second read plus one retrieval question.
+
+```json
+{
+  "id": "rust.ownership-move",
+  "track": "rust",
+  "concept": "Move, not copy",
+  "body": "plain text, 2–4 paragraphs",
+  "snippet": {"lang": "rust", "code": "…"},
+  "question": {"type": "choice", "prompt": "…", "options": ["…"], "answer": 1, "explain": "…"},
+  "source_url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html"
+}
+```
+
+`answer` and `explain` are stored but never sent by `lesson.next`; only
+`lesson.grade` returns them. The body is plain text on purpose: it is rendered
+with `Text.PlainText`, so a lesson file cannot inject markup or remote images
+into the shell.
+
+Scheduler: SM-2 for v1 (ease factor, interval, reps, lapses), behind a `Scheduler` trait
+so FSRS can replace it without touching the DB schema. Grades: again / hard / good / easy.
+Daily queue: due cards first, then up to `newPerDay` new cards, alternating tracks so a
+three-card day is rust, swe, rust rather than a week of one subject.
+
+Reader flow: one card at a time. Pick an option, reveal the answer and explanation
+(`lesson.reveal`, read-only), then self-grade (`lesson.grade`, the scheduler input).
+The pick is rehearsal; the grade is the signal.
+
+Why SM-2: ~25 lines, fully unit-testable, and the data to fit FSRS parameters does not
+exist on day one. Upgrading later is a contained change.
+
+## Surfaces
+
+| Surface | Kind | Behavior |
+|---|---|---|
+| Bar widget | `bar-widget` | glyph, due badge, left = panel, right = refresh |
+| Panel | loaded by the widget | lesson reader, grades 1–4, news list, keyboard driven |
+| Desktop card | `panel` (later) | dashboard grid on `WlrLayer.Bottom`, empty input mask |
+| Notification | `omarchy-notification-send` | max 1/day, opt-in, action opens the panel |
+
+The desktop surface takes no input by design (`mask: Region {}`, `exclusiveZone: 0`).
+Interaction belongs in the panel; the wallpaper stays readable.
+
+## Milestones
+
+| # | Deliverable | Teaches | Status |
+|---|---|---|---|
+| M0 | manifest, service, bar widget, panel shell | plugin discovery, kinds, hot reload, bar settings | done |
+| M1 | daemon: UDS, NDJSON, hello/ping/state.get, idle exit | tokio, serde, error types, socket lifecycle | done |
+| M2 | corpus loader, SQLite, SM-2, lesson.next/grade | data modeling, pure functions, unit tests | done |
+| M3 | panel: lesson reader, grading keys | QML models, focus, theme tokens | next |
+| M4 | news pipeline: RSS/Atom, ETag cache, ranking | traits, reqwest, rusqlite, integration tests | |
+| M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | |
+| M6 | notifications, install polish, validate, README | packaging, supply chain | |
+
+## Decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| Transport | long-lived daemon over UDS | live updates, background refresh; more Rust surface to learn |
+| Learning format | micro-lesson + retrieval question | retention needs retrieval; a wallpaper needs brevity |
+| Content | curated corpus + feed links, no LLM | no keys, no cost, offline-testable, no hallucinated facts |
+| Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
+| v1 scope | learning first, news second | proven pipeline before the second source type |
+| Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |
+| Plugin id | `jp.devdigest` | permanent identity; namespace is the user's |
+
+## Non-goals for v1
+
+- LLM summarization or generation
+- multi-machine sync
+- user-authored cards
+- a web UI
+- background refresh while the shell is not running

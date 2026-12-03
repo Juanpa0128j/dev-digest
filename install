@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Build devdigest-core and put it where Service.qml looks for it.
+#
+#   ./install              build and install the binary
+#   ./install --link       also link this checkout into ~/.config/omarchy/plugins
+#   ./install --enable     also enable the plugin on the right of the bar
+#   ./install --restart    restart the shell after installing
+#
+# Nothing here downloads or executes remote code: it compiles the tree you are
+# reading. `omarchy plugin add` never runs a build step, which is why this
+# script exists as a separate, readable step.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+plugin_id="jp.devdigest"
+plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$plugin_id"
+bin_dir="${DEVDIGEST_BIN_DIR:-$HOME/.local/bin}"
+bin="$bin_dir/devdigest-core"
+target_dir="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/devdigest/target}"
+
+link=0
+enable=0
+restart=0
+for arg in "$@"; do
+  case "$arg" in
+    --link) link=1 ;;
+    --enable) enable=1; link=1 ;;
+    --restart) restart=1 ;;
+    -h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "install: unknown option '$arg'" >&2; exit 2 ;;
+  esac
+done
+
+if ! command -v cargo >/dev/null 2>&1; then
+  if [ -d "$HOME/.cargo/bin" ]; then PATH="$HOME/.cargo/bin:$PATH"; else
+    echo "install: cargo not found. Install Rust (https://rustup.rs) and retry." >&2
+    exit 1
+  fi
+fi
+
+echo "==> building devdigest-core (target: $target_dir)"
+CARGO_TARGET_DIR="$target_dir" cargo build --release
+
+echo "==> installing $bin"
+mkdir -p "$bin_dir"
+install -m 755 "$target_dir/release/devdigest-core" "$bin"
+
+case ":$PATH:" in
+  *":$bin_dir:"*) ;;
+  *) echo "note: $bin_dir is not on PATH; the plugin uses the absolute path, so this is fine." ;;
+esac
+
+if [ "$link" -eq 1 ]; then
+  if [ -e "$plugin_dir" ] && [ ! -L "$plugin_dir" ]; then
+    echo "install: $plugin_dir exists and is not a symlink; refusing to replace it." >&2
+    echo "         remove it first if it is an old copy of this plugin." >&2
+    exit 1
+  fi
+  echo "==> linking $plugin_dir -> $PWD"
+  mkdir -p "$(dirname "$plugin_dir")"
+  ln -sfn "$PWD" "$plugin_dir"
+  omarchy-shell -q shell rescanPlugins || true
+  sleep 0.3
+  echo "==> discovered as:"
+  found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "jp.devdigest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
+  if [ -n "$found" ]; then
+    echo "$found"
+  else
+    echo "    (not discovered yet; run: omarchy plugin list | grep devdigest)"
+  fi
+fi
+
+if [ "$enable" -eq 1 ]; then
+  echo "==> enabling on the right of the bar"
+  omarchy plugin enable "$plugin_id" right
+fi
+
+if [ "$restart" -eq 1 ]; then
+  echo "==> restarting the shell"
+  omarchy restart shell
+fi
+
+cat <<EOF
+
+Done. Binary: $bin
+
+Next:
+  omarchy plugin enable $plugin_id right     # if not enabled above
+  omarchy plugin disable $plugin_id          # take the icon off the bar
+  omarchy plugin remove $plugin_id           # unlink this checkout
+EOF

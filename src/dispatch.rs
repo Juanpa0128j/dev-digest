@@ -1,0 +1,275 @@
+//! The one dispatcher, shared by the UDS server and `--stdio` mode.
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::protocol::{self, Response};
+use crate::scheduler::Grade;
+use crate::state::{AppState, now_ms};
+use crate::store::StoreError;
+
+const DEFAULT_NEW_PER_DAY: i64 = 3;
+const MAX_NEW_PER_DAY: i64 = 50;
+
+#[derive(Debug, Default, Deserialize)]
+struct NewPerDayParams {
+    #[serde(default)]
+    new_per_day: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GradeParams {
+    card_id: String,
+    grade: i64,
+    #[serde(default)]
+    elapsed_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CardIdParams {
+    card_id: String,
+}
+
+/// Never panics, never blocks.
+pub fn handle_line(state: &AppState, line: &str) -> Response {
+    let request = match protocol::parse_line(line) {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    if request.v != Some(protocol::PROTOCOL_VERSION) {
+        return Response::err(
+            request.id,
+            protocol::UNSUPPORTED_VERSION,
+            format!(
+                "protocol version must be {} (got {})",
+                protocol::PROTOCOL_VERSION,
+                request
+                    .v
+                    .map_or_else(|| "none".to_string(), |v| v.to_string())
+            ),
+        );
+    }
+    match request.method.as_str() {
+        "hello" => Response::ok(request.id, hello(state)),
+        "ping" => Response::ok(request.id, json!({"pong": true, "now_ms": now_ms()})),
+        "state.get" => {
+            let params: NewPerDayParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.snapshot(clamp_new_per_day(params.new_per_day), now_ms()) {
+                Ok(snapshot) => Response::ok(request.id, json!(snapshot)),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "lesson.next" => {
+            let params: NewPerDayParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            let cap = clamp_new_per_day(params.new_per_day);
+            match state.next_lesson(cap, now_ms()) {
+                Ok(Some(next)) => Response::ok(
+                    request.id,
+                    json!({
+                        "card": next.card,
+                        "due": next.due,
+                        "new_remaining": next.new_remaining,
+                    }),
+                ),
+                Ok(None) => Response::err(
+                    request.id,
+                    protocol::NO_LESSONS,
+                    "no lessons are due and the new-card allowance is spent",
+                ),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "lesson.grade" => {
+            let params: GradeParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            let Some(grade) = Grade::from_i64(params.grade) else {
+                return Response::err(
+                    request.id,
+                    protocol::BAD_GRADE,
+                    format!("grade must be 1..=4 (got {})", params.grade),
+                );
+            };
+            match state.grade(&params.card_id, grade, params.elapsed_ms.max(0), now_ms()) {
+                Ok(result) => Response::ok(request.id, json!(result)),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "lesson.reveal" => {
+            let params: CardIdParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.reveal(&params.card_id) {
+                Ok(reveal) => Response::ok(request.id, json!(reveal)),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "corpus.reload" => match state.reload_corpus() {
+            Ok(stats) => Response::ok(request.id, json!(stats)),
+            Err(err) => store_error(request.id, err),
+        },
+        method => Response::err(
+            request.id,
+            protocol::UNKNOWN_METHOD,
+            format!("unknown method: {method}"),
+        ),
+    }
+}
+
+fn hello(state: &AppState) -> Value {
+    json!({
+        "name": protocol::NAME,
+        "version": protocol::VERSION,
+        "protocol": protocol::PROTOCOL_VERSION,
+        "caps": protocol::CAPS,
+        "pid": std::process::id(),
+        "started_at_ms": state.started_at_ms(),
+    })
+}
+
+/// A missing/null `params` is an empty object; a wrong shape is `invalid_params`.
+fn decode<T: DeserializeOwned>(params: &Value) -> Result<T, String> {
+    let value = if params.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        params.clone()
+    };
+    serde_json::from_value(value).map_err(|err| format!("invalid params: {err}"))
+}
+
+fn clamp_new_per_day(value: Option<i64>) -> u32 {
+    value
+        .unwrap_or(DEFAULT_NEW_PER_DAY)
+        .clamp(0, MAX_NEW_PER_DAY) as u32
+}
+
+fn store_error(id: Option<i64>, err: StoreError) -> Response {
+    match err {
+        StoreError::UnknownCard(card) => {
+            Response::err(id, protocol::UNKNOWN_CARD, format!("unknown card: {card}"))
+        }
+        other => Response::err(id, protocol::INTERNAL, format!("store error: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn state() -> Arc<AppState> {
+        Arc::new(AppState::new(
+            "0.1.0",
+            crate::store::Store::open_in_memory().expect("in-memory store"),
+            PathBuf::from("/nonexistent"),
+        ))
+    }
+
+    #[test]
+    fn hello_reports_protocol_and_caps() {
+        let response = handle_line(&state(), r#"{"v":1,"id":1,"method":"hello"}"#);
+        let result = response.result.expect("hello result");
+        assert_eq!(response.id, Some(1));
+        assert_eq!(result["protocol"], 1);
+        assert_eq!(result["name"], "devdigest-core");
+        assert_eq!(result["caps"][2], "state.get");
+        assert_eq!(result["caps"][4], "lesson.reveal");
+        assert_eq!(result["caps"][5], "lesson.grade");
+    }
+
+    #[test]
+    fn missing_version_is_unsupported() {
+        let response = handle_line(&state(), r#"{"id":4,"method":"ping"}"#);
+        assert!(!response.ok);
+        assert_eq!(response.id, Some(4));
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::UNSUPPORTED_VERSION
+        );
+    }
+
+    #[test]
+    fn wrong_version_is_unsupported() {
+        let response = handle_line(&state(), r#"{"v":2,"id":5,"method":"ping"}"#);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::UNSUPPORTED_VERSION
+        );
+    }
+
+    #[test]
+    fn unknown_method_reports_id() {
+        let response = handle_line(&state(), r#"{"v":1,"id":9,"method":"nope"}"#);
+        assert!(!response.ok);
+        assert_eq!(response.id, Some(9));
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::UNKNOWN_METHOD
+        );
+    }
+
+    #[test]
+    fn malformed_line_has_null_id() {
+        let response = handle_line(&state(), "garbage");
+        assert!(!response.ok);
+        assert_eq!(response.id, None);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn empty_store_reports_no_lessons() {
+        let response = handle_line(&state(), r#"{"v":1,"id":3,"method":"lesson.next"}"#);
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::NO_LESSONS
+        );
+    }
+
+    #[test]
+    fn invalid_grade_is_reported() {
+        let response = handle_line(
+            &state(),
+            r#"{"v":1,"id":4,"method":"lesson.grade","params":{"card_id":"rust.x","grade":9}}"#,
+        );
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::BAD_GRADE
+        );
+    }
+
+    #[test]
+    fn missing_grade_params_are_invalid() {
+        let response = handle_line(
+            &state(),
+            r#"{"v":1,"id":5,"method":"lesson.grade","params":{}}"#,
+        );
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::INVALID_PARAMS
+        );
+    }
+}

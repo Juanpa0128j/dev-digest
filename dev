@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Dev helper for devdigest-core. Cargo's target dir must stay outside the
+# plugin folder: `omarchy plugin validate` rejects any symlink in a plugin.
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+if ! command -v cargo >/dev/null 2>&1 && [ -d "$HOME/.cargo/bin" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/devdigest/target}"
+
+usage() {
+    cat <<'EOF'
+Usage: ./dev <command>
+
+Commands:
+  build     cargo build
+  release   cargo build --release
+  test      cargo test
+  run       run with /tmp/devdigest-dev.sock and no idle exit
+  fmt       cargo fmt
+  clippy    cargo clippy --all-targets -- -D warnings
+EOF
+}
+
+cmd="${1:-}"
+if [ $# -gt 0 ]; then
+    shift
+fi
+
+case "$cmd" in
+build)
+    echo "target dir: $CARGO_TARGET_DIR"
+    exec cargo build "$@"
+    ;;
+release)
+    echo "target dir: $CARGO_TARGET_DIR"
+    exec cargo build --release "$@"
+    ;;
+test)
+    echo "target dir: $CARGO_TARGET_DIR"
+    exec cargo test "$@"
+    ;;
+run)
+    exec cargo run -- --socket /tmp/devdigest-dev.sock --idle-exit 0
+    ;;
+fmt)
+    exec cargo fmt "$@"
+    ;;
+clippy)
+    exec cargo clippy --all-targets -- -D warnings
+    ;;
+help | -h | --help)
+    usage
+    ;;
+"")
+    usage >&2
+    exit 2
+    ;;
+*)
+    echo "dev: unknown command '$cmd'" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

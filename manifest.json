@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "jp.devdigest",
+  "name": "Dev Digest",
+  "version": "0.1.0",
+  "author": "jp",
+  "license": "MIT",
+  "description": "A quiet daily digest of short developer lessons, drawn from a local core process.",
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": {
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Dev Digest",
+    "description": "Due lessons for today, with a popup that opens the digest.",
+    "category": "Education",
+    "aliases": ["devdigest", "learn", "study"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showDue": true,
+      "newPerDay": 3,
+      "notifyDaily": false
+    },
+    "schema": [
+      {
+        "key": "showDue",
+        "type": "boolean",
+        "label": "Show due count in the bar",
+        "defaultValue": true
+      },
+      {
+        "key": "newPerDay",
+        "type": "integer",
+        "label": "New lessons per day",
+        "min": 1,
+        "max": 10,
+        "step": 1,
+        "defaultValue": 3
+      },
+      {
+        "key": "notifyDaily",
+        "type": "boolean",
+        "label": "Daily reminder notification",
+        "defaultValue": false
+      }
+    ]
+  }
+}
