@@ -125,6 +125,34 @@ fn a_card_graded_again_returns_after_the_delay() {
 }
 
 #[test]
+fn review_stats_counts_the_week_and_the_streak() {
+    let dir = corpus_dir();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+    assert_eq!(
+        store.review_stats(NOW).unwrap(),
+        ReviewStats {
+            reviews_7d: 0,
+            streak_days: 0
+        }
+    );
+
+    store
+        .grade("rust.alpha-lesson", Grade::Good, 0, NOW)
+        .unwrap();
+    let stats = store.review_stats(NOW + 1_000).unwrap();
+    assert_eq!(stats.reviews_7d, 1);
+    assert_eq!(stats.streak_days, 1);
+
+    store
+        .grade("rust.alpha-lesson", Grade::Good, 0, NOW + DAY_MS)
+        .unwrap();
+    let stats = store.review_stats(NOW + DAY_MS + 1_000).unwrap();
+    assert_eq!(stats.reviews_7d, 2);
+    assert_eq!(stats.streak_days, 2);
+}
+
+#[test]
 fn unknown_card_is_an_error() {
     let mut store = Store::open_in_memory().unwrap();
     let err = store

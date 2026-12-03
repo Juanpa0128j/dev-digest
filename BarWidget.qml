@@ -44,7 +44,9 @@ BarWidget {
   }
 
   function pushSettings() {
-    if (root.core) root.core.newPerDay = Math.max(0, parseInt(root.setting("newPerDay", 3), 10) || 3)
+    if (!root.core) return
+    root.core.newPerDay = Math.max(0, parseInt(root.setting("newPerDay", 3), 10) || 3)
+    root.core.desktopEnabled = root.setting("desktop", false) === true
   }
 
   function refresh() {

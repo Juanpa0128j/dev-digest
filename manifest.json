@@ -21,7 +21,8 @@
     "defaults": {
       "showDue": true,
       "newPerDay": 3,
-      "notifyDaily": false
+      "notifyDaily": false,
+      "desktop": false
     },
     "schema": [
       {
@@ -43,6 +44,12 @@
         "key": "notifyDaily",
         "type": "boolean",
         "label": "Daily reminder notification",
+        "defaultValue": false
+      },
+      {
+        "key": "desktop",
+        "type": "boolean",
+        "label": "Show the dashboard on the desktop",
         "defaultValue": false
       }
     ]

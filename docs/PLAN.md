@@ -149,7 +149,7 @@ exist on day one. Upgrading later is a contained change.
 |---|---|---|
 | Bar widget | `bar-widget` | glyph, due badge, tooltip with due + unread, left = panel, right = refresh |
 | Panel | loaded by the widget | two tabs: lesson reader and news list, keyboard driven |
-| Desktop card | `panel` (later) | dashboard grid on `WlrLayer.Bottom`, empty input mask |
+| Desktop card | loaded by the service | dashboard grid on `WlrLayer.Bottom`, empty input mask, off by default |
 | Notification | `omarchy-notification-send` | max 1/day, opt-in, action opens the panel |
 
 The desktop surface takes no input by design (`mask: Region {}`, `exclusiveZone: 0`).
@@ -178,7 +178,7 @@ chose.
 | M2 | corpus loader, SQLite, SM-2, lesson.next/grade | data modeling, pure functions, unit tests | done |
 | M3 | panel: lesson reader, grading keys | QML models, focus, theme tokens | done |
 | M4 | news pipeline: RSS/Atom, ETag cache, ranking | traits, reqwest, rusqlite, integration tests | done |
-| M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | next |
+| M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | done |
 | M6 | notifications, install polish, validate, README | packaging, supply chain | |
 
 ## Decisions
@@ -191,6 +191,7 @@ chose.
 | Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
 | v1 scope | learning first, news second | proven pipeline before the second source type |
 | Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |
+| Desktop surface host | `Loader` in `Service.qml`, not a `panel` kind | a panel kind makes the shell route summon/hide to it and stops reaching the bar popup |
 | Plugin id | `jp.devdigest` | permanent identity; namespace is the user's |
 
 ## Non-goals for v1

@@ -112,3 +112,10 @@ pub struct SourceCache {
     pub last_modified: Option<String>,
     pub last_fetch_ms: i64,
 }
+
+/// Review activity for the dashboard's progress tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewStats {
+    pub reviews_7d: u64,
+    pub streak_days: u32,
+}

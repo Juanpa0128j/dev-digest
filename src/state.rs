@@ -30,6 +30,8 @@ pub struct Snapshot {
     pub due: u64,
     pub unread: u64,
     pub stale_sec: u64,
+    pub reviews_7d: u64,
+    pub streak_days: u32,
     pub core_version: &'static str,
     pub uptime_sec: i64,
 }
@@ -72,10 +74,13 @@ impl AppState {
         let store = self.store.lock().expect("store lock poisoned");
         let due = store.due_count(new_per_day, now_ms)?;
         let unread = store.unread_count(now_ms)?;
+        let stats = store.review_stats(now_ms)?;
         Ok(Snapshot {
             due,
             unread,
             stale_sec: 0,
+            reviews_7d: stats.reviews_7d,
+            streak_days: stats.streak_days,
             core_version: self.core_version,
             uptime_sec: now_ms.saturating_sub(self.started_at_ms) / 1000,
         })
@@ -218,6 +223,8 @@ mod tests {
         assert_eq!(snap.due, 0);
         assert_eq!(snap.unread, 0);
         assert_eq!(snap.stale_sec, 0);
+        assert_eq!(snap.reviews_7d, 0);
+        assert_eq!(snap.streak_days, 0);
         assert_eq!(snap.core_version, "0.1.0");
         assert!(snap.uptime_sec >= 0);
     }

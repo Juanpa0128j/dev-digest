@@ -25,7 +25,10 @@ Panel {
   // Two views in one card; Tab (or a click) swaps them.
   property string tab: "lessons"
   readonly property int unreadCount: root.service ? Math.max(0, root.service.unread || 0) : 0
-  readonly property real activeViewHeight: root.tab === "news" ? newsView.implicitHeight : lessonView.implicitHeight
+  // The two views live in the KeyboardPanel component below, whose ids are not
+  // visible from here; the content root reports its active view height instead.
+  readonly property real activeViewHeight: panel.loadedContent
+    ? panel.loadedContent.viewHeight || 0 : 0
 
   // Guarded so the panel renders before the bar is injected.
   readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
@@ -238,9 +241,12 @@ Panel {
     content: PanelKeyCatcher {
       id: keyCatcher
       implicitHeight: contentColumn.implicitHeight
+      // Read by the panel root, which cannot see this component's ids.
+      property real viewHeight: root.tab === "news"
+        ? newsView.implicitHeight : lessonView.implicitHeight
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
-        if (root.tab === "news") newsView.move(dy !== 0 ? dy : dx)
+        if (root.tab === "news") newsView.moveSelection(dy !== 0 ? dy : dx)
         else root.movePick(dx, dy)
       }
       onActivateRequested: {

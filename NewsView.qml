@@ -39,7 +39,7 @@ Column {
       list.positionViewAtIndex(root.selected, ListView.Contain)
   }
 
-  function move(dy) {
+  function moveSelection(dy) {
     if (root.items.length === 0) return
     var step = dy !== 0 ? dy : 1
     root.selected = Math.max(0, Math.min(root.items.length - 1, root.selected + step))

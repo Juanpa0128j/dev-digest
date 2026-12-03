@@ -32,6 +32,11 @@ Item {
   property int due: 0
   property int unread: 0
   property int staleSec: 0
+  // Learning progress snapshot, used by the desktop dashboard.
+  property int reviews7d: 0
+  property int streakDays: 0
+  // Pushed by the bar widget from its `desktop` setting.
+  property bool desktopEnabled: false
   // News snapshot. `unread` counts unseen items over the last 7 days.
   property var news: []
   property bool newsLoading: false
@@ -130,6 +135,8 @@ Item {
       if (Date.now() >= root.unreadHoldUntil)
         root.unread = Math.max(0, parseInt(result.unread, 10) || 0)
       root.staleSec = Math.max(0, parseInt(result.stale_sec, 10) || 0)
+      root.reviews7d = Math.max(0, parseInt(result.reviews_7d, 10) || 0)
+      root.streakDays = Math.max(0, parseInt(result.streak_days, 10) || 0)
     } else if (method === "feed.list" && !hasListener) {
       root.applyNewsResult(result, false)
     } else if (method === "feed.refresh" && !hasListener) {
@@ -329,6 +336,16 @@ Item {
     onTriggered: root.refresh()
   }
 
+  // The desktop dashboard reads `news`, so keep it fresh while it is visible.
+  // It never marks seen; opening the panel is still the only thing that does.
+  Timer {
+    id: desktopNewsTimer
+    interval: 5 * 60 * 1000
+    repeat: true
+    running: root.connected && root.desktopEnabled
+    onTriggered: root.loadNews(false)
+  }
+
   Timer {
     id: newsEmptyTimer
     interval: 5000
@@ -366,6 +383,23 @@ Item {
       root.spawnPending = false
       if (exitCode !== 0 && !root.coreBuilt) root.reportMissingCore()
       root.armReconnect()
+    }
+  }
+
+  // The desktop dashboard lives here, not in a panel entry point: a `panel`
+  // kind would make the shell route summon/hide to this item and stop reaching
+  // the bar widget's popup. One service instance also means one surface no
+  // matter how many bar widgets exist.
+  Loader {
+    id: desktopLoader
+    // Nothing exists while the setting is off; the bar widget flips this.
+    active: root.desktopEnabled
+    source: Qt.resolvedUrl("Desktop.qml")
+    onLoaded: {
+      if (!item) return
+      if ("shell" in item) item.shell = root.shell
+      if ("manifest" in item) item.manifest = root.manifest
+      if ("service" in item) item.service = root
     }
   }
 

@@ -1,5 +1,6 @@
 //! Lesson cards, schedules and reviews.
 
+use chrono::{Local, TimeZone};
 use rusqlite::{OptionalExtension, params};
 
 use super::*;
@@ -216,6 +217,59 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok(count as u64)
+    }
+
+    /// Reviews in the last seven days, and consecutive local days with a review.
+    pub fn review_stats(&self, now_ms: i64) -> Result<ReviewStats> {
+        let reviews_7d: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM reviews WHERE reviewed_at_ms >= ?1",
+            [now_ms - 7 * DAY_MS],
+            |row| row.get(0),
+        )?;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT reviewed_at_ms FROM reviews
+             WHERE reviewed_at_ms >= ?1 ORDER BY reviewed_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([now_ms - 90 * DAY_MS], |row| row.get::<_, i64>(0))?;
+        let mut days = std::collections::HashSet::new();
+        for row in rows {
+            let ms = row?;
+            if let Some(local) = Local.timestamp_millis_opt(ms).earliest() {
+                days.insert(local.date_naive());
+            }
+        }
+
+        let streak_days = Local
+            .timestamp_millis_opt(now_ms)
+            .earliest()
+            .map(|local| local.date_naive())
+            .map(|today| -> u32 {
+                // A streak survives until the end of today, but not a missed day.
+                let mut cursor = if days.contains(&today) {
+                    today
+                } else {
+                    match today.pred_opt() {
+                        Some(yesterday) => yesterday,
+                        None => return 0,
+                    }
+                };
+                let mut streak = 0;
+                while days.contains(&cursor) {
+                    streak += 1;
+                    match cursor.pred_opt() {
+                        Some(previous) => cursor = previous,
+                        None => break,
+                    }
+                }
+                streak
+            })
+            .unwrap_or(0);
+
+        Ok(ReviewStats {
+            reviews_7d: reviews_7d as u64,
+            streak_days,
+        })
     }
 }
 
