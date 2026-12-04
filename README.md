@@ -1,9 +1,15 @@
 # Dev Digest
 
+[![CI](https://github.com/Juanpa0128j/dev-digest/actions/workflows/ci.yml/badge.svg)](https://github.com/Juanpa0128j/dev-digest/actions/workflows/ci.yml)
+
 A quiet Omarchy shell plugin that teaches one short software lesson at a time and
 keeps a small, curated stream of developer news nearby. No accounts, no API keys,
 no LLM. The lessons are plain files in this repository; the news is fetched from
 eleven public feeds.
+
+| Lesson reader | News |
+|---|---|
+| ![Lesson reader](docs/images/reader.png) | ![News tab](docs/images/news.png) |
 
 - **Bar widget** — glyph, due badge, tooltip with due + unread.
 - **Popup** — a two-tab reader: `LESSONS` and `NEWS`, keyboard driven.
@@ -121,15 +127,23 @@ BarWidget.qml / Panel.qml / Desktop.qml
 - `src/dispatch.rs` is the single method table, shared by the socket server and
   `--stdio` mode.
 - `src/store/` is the persistence layer: `cards.rs` (schedules, SM-2, reviews),
-  `corpus.rs` (parsing and upserts), `feeds.rs` (sources and items), `schema.rs`,
-  `types.rs`, `tests.rs`.
+  `reminder.rs` (the daily claim), `corpus.rs` (parsing and upserts), `feeds.rs`
+  (sources and items), `schema.rs`, `types.rs`, `tests.rs`.
 - `src/news.rs` is the refresher: 11 sources, conditional GET, per-source
   throttles, four fetches in flight, 5 MiB body cap, canonical-URL dedupe.
 
 Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.reveal`,
 `lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `reminder.claim`.
 
-Details live in `docs/PLAN.md`, `docs/CORPUS.md` and `docs/FEEDS.md`.
+Details live in the docs:
+
+| Document | Contents |
+|---|---|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | process lifecycle, protocol, storage, SM-2, news pipeline, QML surfaces, security, failure modes |
+| [`docs/REVIEW.md`](docs/REVIEW.md) | a reviewer's route through the code, invariants, risk areas, known gaps |
+| [`docs/PLAN.md`](docs/PLAN.md) | product decisions, protocol history, milestones |
+| [`docs/CORPUS.md`](docs/CORPUS.md) | lesson file schema and writing rules |
+| [`docs/FEEDS.md`](docs/FEEDS.md) | news sources, weights, throttles |
 
 ## Development
 

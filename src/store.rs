@@ -78,6 +78,7 @@ pub fn day_start_ms(now_ms: i64) -> i64 {
 mod cards;
 mod corpus;
 mod feeds;
+mod reminder;
 mod schema;
 mod types;
 

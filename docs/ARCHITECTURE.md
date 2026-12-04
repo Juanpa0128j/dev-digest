@@ -1,0 +1,187 @@
+# Architecture
+
+Dev Digest is two processes with one narrow contract between them.
+
+```
+omarchy-shell (QML)                          devdigest-core (Rust)
+  Service.qml  ── NDJSON over a Unix socket ──  dispatch.rs
+  BarWidget.qml                                 store/    (SQLite, WAL)
+  Panel.qml                                     news.rs   (HTTP, feeds)
+  Desktop.qml                                   scheduler.rs (pure SM-2)
+```
+
+The split is a safety boundary first and a language choice second. Every line of
+plugin QML runs unsandboxed inside the process that draws the whole desktop: a
+panic, a blocking call or a runaway loop there takes the bar down with it. The
+daemon owns the network, parsing, scheduling and disk, and can only be reached
+through one local socket.
+
+## Process lifecycle
+
+1. `Service.qml` tries to connect to `$XDG_RUNTIME_DIR/devdigest.sock`.
+2. If the connect fails, it spawns:
+   `devdigest-core --socket <path> --corpus <plugin>/corpus --idle-exit 90`.
+3. The daemon binds the socket with mode `0600`. If another instance already
+   owns the path, the new one exits; a stale socket left by a killed daemon is
+   detected and replaced.
+4. `hello` is answered in milliseconds. A link still silent after two seconds is
+   treated as a failed spawn, and the client backs off (1 s doubling to 15 s).
+5. With no connected clients for 90 seconds the daemon exits. The next open
+   starts it again.
+
+The QML side never treats the socket file's existence as proof of life: a killed
+daemon leaves the file behind, so the client always connects first and spawns
+only after a failed connect.
+
+On transport loss the client drops every pending request and callback. Replies
+are matched to requests by id, so a late reply is printed and discarded rather
+than attributed to a newer request.
+
+## Wire protocol
+
+One JSON object per line, UTF-8, newline terminated, 1 MiB per line. `v` must be
+1; `id` may be null only when the line could not be parsed. Unknown params are
+ignored. A malformed line gets an error response and never closes the
+connection.
+
+| Method | Params | Result |
+|---|---|---|
+| `hello` | — | name, version, protocol, caps, pid, started_at_ms |
+| `ping` | — | `{pong, now_ms}` |
+| `state.get` | `{new_per_day}` | due, unread, stale_sec, reviews_7d, streak_days, version, uptime |
+| `lesson.next` | `{new_per_day}` | next card + due + new_remaining |
+| `lesson.reveal` | `{card_id}` | answer + explanation; records nothing |
+| `lesson.grade` | `{card_id, grade, elapsed_ms}` | updated schedule |
+| `corpus.reload` | — | loaded/added/updated/removed/skipped |
+| `feed.list` | `{limit, mark_seen}` | items + unread before marking |
+| `feed.refresh` | — | `{accepted}` |
+| `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}` |
+
+Errors carry `{code, message}`: `bad_request`, `unsupported_version`,
+`unknown_method`, `line_too_long`, `invalid_params`, `no_lessons`,
+`unknown_card`, `bad_grade`, `internal`.
+
+`--stdio` runs the same dispatcher over stdin/stdout with no socket. Tests and
+scripts use it to exercise the real handlers without the shell.
+
+## State and storage
+
+SQLite in `~/.local/state/omarchy/devdigest/state.db`, WAL, migrations keyed by
+`PRAGMA user_version` (currently v2).
+
+| Table | Purpose |
+|---|---|
+| `cards` | one row per corpus lesson: track, concept, source, content hash, lesson JSON, active |
+| `schedule` | per card: ease, interval, reps, lapses, due, first/last review |
+| `reviews` | append-only history: card, grade, elapsed, timestamp |
+| `sources` | per feed: ETag, Last-Modified, last fetch, last error |
+| `items` | news items: source, canonical URL, title, summary, published, weight, seen |
+| `meta` | small key/value state (schema version, reminder day) |
+
+Corpus loading is idempotent by lesson id and content hash: a changed file
+updates the card, a removed file deactivates it, and neither schedules nor
+reviews are ever deleted. Renaming an id creates a new card; the old one is
+deactivated.
+
+### Scheduling
+
+`scheduler.rs` is pure: no I/O, no clock. The caller supplies `now_ms`, which
+makes every transition testable.
+
+| Grade | SM-2 quality | Effect |
+|---|---|---|
+| Again | 0 | reps 0, interval 0, lapse +1, due in 10 minutes |
+| Hard | 3 | ease −0.14, interval grows by 1.2× |
+| Good | 4 | interval 1 day, then 6 days, then ×ease |
+| Easy | 5 | ease +0.1, interval 1, 6, then ×ease ×1.3 |
+
+Ease never drops below 1.3. Due counts are `due_review_count + new_allowance`,
+where the allowance is `newPerDay` minus cards first reviewed today. New cards
+are interleaved between tracks so the queue alternates Rust and software
+engineering.
+
+## News pipeline
+
+Eleven keyless sources, each with its own `every_secs` (CISA 6 h, arXiv 60 min,
+the rest 15–30 min). A background task wakes every 15 minutes, fetches only the
+sources that are due, and runs at most four fetches at once.
+
+Every fetch is conditional: ETag and Last-Modified are stored per source, and a
+`304` keeps the previous items. Bodies are capped at 5 MiB. A failed source
+records the error and leaves its items in place.
+
+Items are deduplicated by the SHA-256 of a canonicalised URL. Retention drops
+anything older than 30 days, keeps at most 100 rows per source and 1000 overall;
+ranking is `published_at DESC, weight DESC, id ASC`. Unread means "unseen and
+published in the last seven days". Opening the popup marks the batch seen and
+reports the count from before marking — the clear-on-open model.
+
+A manual refresh (`r`, or right-clicking the glyph) bypasses the per-source
+timers; the 15-minute tick does not.
+
+## QML surfaces
+
+**Bar widget** — one glyph, a due badge, a tooltip, and the popup loader. It
+pushes `newPerDay`, `desktop` and `notifyDaily` into the service whenever the bar
+injects settings.
+
+**Popup** — a `KeyboardPanel` whose content is a lazily built `Component`; the
+reader state machine (`loading → reading → revealed → graded | empty | offline`)
+lives in `Panel.qml`, and `LessonView.qml` only renders a phase. Because the
+content is a separate component scope, the panel root cannot see the views' ids;
+the content root exposes `viewHeight`, which the panel uses to size the
+flickable.
+
+Tabs: `LESSONS` and `NEWS` share one card. `Tab` switches. All dynamic text is
+`Text.PlainText`; news links are opened only when they are `https`.
+
+**Desktop dashboard** — `Service.qml` loads `Desktop.qml` in a `Loader` gated by
+the `desktop` setting. `Desktop.qml` creates one `PanelWindow` per output on
+`WlrLayer.Bottom`, full-screen, `color: "transparent"`, `exclusionMode: Normal`
+with `exclusiveZone: 0`, and `mask: Region {}` — an empty input region, so no
+click ever lands on it. The tiles are read-only bindings over the service
+snapshot. It is deliberately not a `panel` entry point: a plugin with both
+`bar-widget` and `panel` kinds is owned by the panel loader, which would stop
+`omarchy-shell shell toggle jp.devdigest` from reaching the popup.
+
+**Reminder** — opt-in. The service calls `reminder.claim` at startup and every
+15 minutes. The core claims at most one reminder per local day, only when
+something is due, and stores the day in `meta` so a shell restart cannot repeat
+it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`.
+
+## Security properties
+
+- The socket is a Unix socket, mode `0600`, same user only. Nothing listens on
+  TCP.
+- The daemon is built from the checkout; `install` downloads no code.
+- `omarchy plugin validate` rejects symlinks inside the plugin, so Cargo's
+  `target/` lives outside the folder.
+- Lesson bodies and news titles are rendered as plain text. Nothing is evaluated
+  as HTML or Markdown.
+- External links are limited to `https` before `Qt.openUrlExternally`.
+- No credentials, API keys or LLM calls. The only network traffic is the fixed
+  feed list.
+
+## Failure modes
+
+| Failure | Behavior |
+|---|---|
+| socket stale | client connects first; on failure spawns a new daemon |
+| daemon crashes | pending callbacks dropped, reconnect with backoff |
+| feed 304 | previous items kept, ETag updated |
+| feed 5xx / timeout | error recorded, items kept, retried when due |
+| malformed protocol line | error response, connection stays open |
+| corpus file malformed | skipped with a count, other lessons still load |
+| SQLite locked | WAL allows the read path to continue; writes retry on next call |
+| panel opened offline | reader shows "core offline" and keeps the last card if any |
+
+## Tests
+
+- `src/*` unit tests cover parsing, protocol, SM-2 transitions, corpus loading,
+  store migrations, feed dedupe/retention and dispatch errors.
+- `tests/` holds the end-to-end stdio smoke tests and corpus fixtures.
+- `./dev check` runs `cargo fmt --check`, clippy with `-D warnings`, all tests and
+  `omarchy plugin validate`.
+
+Not covered by automated tests: layer-shell behavior, QML focus/key routing and
+the visual result. Those were checked by hand (see `docs/REVIEW.md`).
