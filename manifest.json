@@ -3,7 +3,7 @@
   "id": "jp.devdigest",
   "name": "Dev Digest",
   "version": "0.1.0",
-  "author": "jp",
+  "author": "Juan Pablo",
   "license": "MIT",
   "description": "A quiet daily digest of short developer lessons, drawn from a local core process.",
   "kinds": ["service", "bar-widget"],

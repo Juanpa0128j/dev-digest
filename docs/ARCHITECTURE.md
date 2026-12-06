@@ -256,8 +256,8 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 - Lesson bodies and news titles are rendered as plain text. Nothing is evaluated
   as HTML or Markdown.
 - External links are limited to `https` before `Qt.openUrlExternally`.
-- No credentials, API keys or LLM calls. The only network traffic is the fixed
-  feed list.
+- No credentials or LLM calls by default. The only network traffic is the fixed
+  feed list, plus the configured generator endpoint when you enable it.
 - `--import` reads a local file given on the command line. It opens the same
   SQLite database as the daemon (WAL allows the concurrent writer), writes cards,
   and exits without binding a socket.

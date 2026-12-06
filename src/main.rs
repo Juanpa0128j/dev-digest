@@ -181,7 +181,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("devdigest/0.1 (+https://github.com/jp/devdigest)")
+        .user_agent("devdigest/0.1 (+https://github.com/Juanpa0128j/dev-digest)")
         .timeout(Duration::from_secs(15))
         .build()
         .context("cannot build the HTTP client")?;

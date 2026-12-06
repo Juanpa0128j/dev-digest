@@ -30,7 +30,7 @@ not a requirement.
 ## Fetch rules
 
 - `reqwest` with rustls, HTTP/2, gzip and brotli. User agent
-  `devdigest/0.1 (+https://github.com/jp/devdigest)`.
+  `devdigest/0.1 (+https://github.com/Juanpa0128j/dev-digest)`.
 - Timeout 15s. Response body cap 5 MiB; CISA is ~1.9 MiB and is the largest.
 - Conditional GET: store `etag` and `last_modified` per source; send
   `If-None-Match` / `If-Modified-Since`; 304 is a success with zero items.

@@ -12,24 +12,44 @@ plain files in this repository; the news is fetched from eleven public feeds.
 | ![Lesson reader](docs/images/reader.png) | ![News tab](docs/images/news.png) |
 
 - **Bar widget** — glyph, due badge, tooltip with due + unread.
-- **Popup** — a three-tab reader: `LESSONS`, `NEWS` and `INBOX`, keyboard driven.
+- **Popup** — a four-tab reader: `LESSONS`, `NEWS`, `INBOX` and `SETTINGS`,
+  keyboard driven.
 - **Dynamic cards** — opening a headline schedules a recall card for tomorrow,
   `devdigest-core --import` loads a deck, and the optional generator writes new
   cards into the inbox for approval.
 - **Desktop dashboard** — three ambient tiles on the wallpaper, off by default.
 - **Daily reminder** — opt-in notification, at most once per local day.
 
-The scheduling is SM-2 with four grades. Everything is local; the only network
-traffic is the news refresher.
+The scheduling is SM-2 with four grades. Everything is local by default; the
+only network traffic is the news refresher, plus the generator endpoint if you
+enable it.
 
 ## Requirements
 
 - Omarchy with `omarchy-shell` (the plugin uses `Panel`, `Style`, layer shell and
   the plugin registry).
-- Rust and Cargo, to build the daemon from source.
+- Rust 1.85 or newer and Cargo, to build the daemon from source (edition 2024).
+  The bundled SQLite needs a C compiler such as `gcc`.
 - A network connection for news. Lessons work offline.
 
 ## Install
+
+Omarchy plugins never run a build step, so the QML comes from git and the Rust
+daemon is built locally.
+
+### From the marketplace
+
+```bash
+omarchy plugin add https://github.com/Juanpa0128j/dev-digest --enable
+cd ~/.config/omarchy/plugins/jp.devdigest
+./install --restart
+```
+
+The bar shows "core not built" until `./install` finishes. If you added the
+plugin without `--enable`, run `omarchy plugin enable jp.devdigest right` after
+the build.
+
+### From a checkout
 
 ```bash
 ./install --enable --restart
@@ -38,7 +58,9 @@ traffic is the news refresher.
 `./install` builds `devdigest-core` and copies it to `~/.local/bin/`. It never
 downloads a binary. `--enable` links this checkout into
 `~/.config/omarchy/plugins/jp.devdigest`, enables it on the right of the bar, and
-validates the manifest. Without `--restart`, restart the shell yourself:
+validates the manifest. If the checkout is already the plugin folder (the
+marketplace layout), `--enable` skips the link and just enables the plugin.
+Without `--restart`, restart the shell yourself:
 
 ```bash
 omarchy restart shell
@@ -47,10 +69,29 @@ omarchy restart shell
 Installing only the binary is `./install`; only the plugin link is
 `./install --link`.
 
+### Update
+
+```bash
+omarchy plugin update jp.devdigest
+cd ~/.config/omarchy/plugins/jp.devdigest
+./install --restart
+```
+
+The QML and the daemon ship together, so rebuild after every update. An old
+daemon answers `unknown_method` for the new calls until it is rebuilt; the panel
+shows that error.
+
 ### Uninstall
 
 ```bash
-./install --uninstall     # disable the plugin and unlink this checkout
+omarchy plugin remove jp.devdigest     # marketplace or cloned install
+rm ~/.local/bin/devdigest-core
+```
+
+For a checkout linked with `--enable`:
+
+```bash
+./install --uninstall                 # disable the plugin and unlink the checkout
 rm ~/.local/bin/devdigest-core
 ```
 

@@ -48,7 +48,11 @@ if [ "$uninstall" -eq 1 ]; then
       echo "install: $plugin_dir points to $points_to, not this checkout; leaving it." >&2
     fi
   elif [ -e "$plugin_dir" ]; then
-    echo "install: $plugin_dir is not a symlink; leaving it alone." >&2
+    if [ "$(readlink -f "$plugin_dir" 2>/dev/null || true)" = "$(pwd -P)" ]; then
+      echo "install: this is a cloned install; remove it with: omarchy plugin remove $plugin_id" >&2
+    else
+      echo "install: $plugin_dir is not a symlink; leaving it alone." >&2
+    fi
   fi
   omarchy-shell -q shell rescanPlugins >/dev/null 2>&1 || true
   echo "Done. The binary is still at $bin; remove it with: rm $bin"
@@ -63,7 +67,7 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 echo "==> building devdigest-core (target: $target_dir)"
-CARGO_TARGET_DIR="$target_dir" cargo build --release
+CARGO_TARGET_DIR="$target_dir" cargo build --release --locked
 
 echo "==> installing $bin"
 mkdir -p "$bin_dir"
@@ -75,30 +79,41 @@ case ":$PATH:" in
 esac
 
 if [ "$link" -eq 1 ]; then
-  if [ -e "$plugin_dir" ] && [ ! -L "$plugin_dir" ]; then
-    echo "install: $plugin_dir exists and is not a symlink; refusing to replace it." >&2
-    echo "         remove it first if it is an old copy of this plugin." >&2
-    exit 1
+  here=$(pwd -P)
+  # A marketplace install is a clone inside the plugin folder, not a symlink to
+  # a checkout elsewhere. It is already linked; do not refuse it.
+  current=""
+  if [ -d "$plugin_dir" ]; then
+    current=$(readlink -f "$plugin_dir" 2>/dev/null || true)
   fi
-  echo "==> linking $plugin_dir -> $PWD"
-  mkdir -p "$(dirname "$plugin_dir")"
-  ln -sfn "$PWD" "$plugin_dir"
-  omarchy-shell -q shell rescanPlugins || true
-  sleep 0.3
-  echo "==> discovered as:"
-  if command -v jq >/dev/null 2>&1; then
-    found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "jp.devdigest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
+  if [ ! -L "$plugin_dir" ] && [ -n "$current" ] && [ "$current" = "$here" ]; then
+    echo "==> already installed at $plugin_dir"
   else
-    found=""
-  fi
-  if [ -n "$found" ]; then
-    echo "$found"
-  else
-    echo "    (not discovered yet; run: omarchy plugin list | grep devdigest)"
-  fi
-  if command -v omarchy >/dev/null 2>&1; then
-    echo "==> validating"
-    omarchy plugin validate "$PWD"
+    if [ -e "$plugin_dir" ] && [ ! -L "$plugin_dir" ]; then
+      echo "install: $plugin_dir exists and is not a symlink; refusing to replace it." >&2
+      echo "         remove it first if it is an old copy of this plugin." >&2
+      exit 1
+    fi
+    echo "==> linking $plugin_dir -> $PWD"
+    mkdir -p "$(dirname "$plugin_dir")"
+    ln -sfn "$PWD" "$plugin_dir"
+    omarchy-shell -q shell rescanPlugins || true
+    sleep 0.3
+    echo "==> discovered as:"
+    if command -v jq >/dev/null 2>&1; then
+      found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "jp.devdigest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
+    else
+      found=""
+    fi
+    if [ -n "$found" ]; then
+      echo "$found"
+    else
+      echo "    (not discovered yet; run: omarchy plugin list | grep devdigest)"
+    fi
+    if command -v omarchy >/dev/null 2>&1; then
+      echo "==> validating"
+      omarchy plugin validate "$PWD"
+    fi
   fi
 fi
 
@@ -119,5 +134,5 @@ Done. Binary: $bin
 Next:
   omarchy plugin enable $plugin_id right     # if not enabled above
   omarchy plugin disable $plugin_id          # take the icon off the bar
-  omarchy plugin remove $plugin_id           # unlink this checkout
+  omarchy plugin remove $plugin_id           # remove the plugin folder
 EOF
