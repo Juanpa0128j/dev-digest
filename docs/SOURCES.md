@@ -62,6 +62,6 @@ The decks solve *volume once*. They do not solve:
 - **Freshness**: the two good sources last changed in May and September.
 - **Agents and architecture** beyond interview-prep decks.
 
-That is why the plan is decks first, then the hosted generator with an inbox for
-review. Generated cards are the only path that produces new material on a
+That is why the plan is decks first, then the hosted generator (OpenAI-compatible
+or OpenCode remote) with an inbox for review. Generated cards are the only path that produces new material on a
 schedule across all six topics.

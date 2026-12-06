@@ -186,7 +186,7 @@ per local day. In the inbox, `Enter` or `a` approves a card into the new-card
 queue, `x` discards it for good, and `j` / `k` move. Without a configured key
 the generator stays off; everything else keeps working.
 
-### Settings
+### Widget settings
 
 Set per bar widget in Omarchy's settings:
 
@@ -244,20 +244,23 @@ BarWidget.qml / Panel.qml / Desktop.qml
   `reminder.rs` (the daily claim), `corpus.rs` (parsing and upserts), `feeds.rs`
   (sources and items), `schema.rs`, `types.rs`, `tests.rs`.
 - `src/deck.rs` parses `--import` files (JSON, CSV, TSV, Markdown).
-- `src/generate.rs` is the optional model client: prompt, response parsing and
-  field validation.
+- `src/generate.rs` is the optional generator: provider config, prompt, settings
+  merge and field validation.
+- `src/generate/client.rs` holds the two transports: OpenAI-compatible HTTP and
+  the OpenCode remote endpoint.
 - `src/news.rs` is the refresher: 11 sources, conditional GET, per-source
   throttles, four fetches in flight, 5 MiB body cap, canonical-URL dedupe.
 
 Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.reveal`,
 `lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `feed.touch`,
-`reminder.claim`, `generate.run`, `inbox.list`, `inbox.approve`, `card.dismiss`.
+`reminder.claim`, `generate.run`, `inbox.list`, `inbox.approve`, `card.dismiss`,
+`settings.get`, `settings.set`.
 
 Details live in the docs:
 
 | Document | Contents |
 |---|---|
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | process lifecycle, protocol, storage, SM-2, news pipeline, QML surfaces, security, failure modes |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | process lifecycle, protocol, storage, SM-2, news pipeline, generation, QML surfaces, security, failure modes |
 | [`docs/REVIEW.md`](docs/REVIEW.md) | a reviewer's route through the code, invariants, risk areas, known gaps |
 | [`docs/PLAN.md`](docs/PLAN.md) | product decisions, protocol history, milestones |
 | [`docs/CORPUS.md`](docs/CORPUS.md) | lesson file schema and writing rules |

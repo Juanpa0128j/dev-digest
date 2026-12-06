@@ -28,9 +28,9 @@ through one local socket.
    treated as a failed spawn, and the client backs off (1 s doubling to 15 s).
 5. With no connected clients for 90 seconds the daemon exits. The next open
    starts it again.
-6. A generation worker consumes jobs from a channel. It is spawned only when a
-   generator key is configured and `--stdio` is not in use; the socket handler
-   never waits on the model.
+6. A generation worker consumes jobs from a channel. Every UDS daemon starts it,
+   even before a provider is configured, so enabling one from the settings page
+   takes effect immediately; the socket handler never waits on the model.
 
 The QML side never treats the socket file's existence as proof of life: a killed
 daemon leaves the file behind, so the client always connects first and spawns

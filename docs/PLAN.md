@@ -79,7 +79,7 @@ unknown params are ignored; a bad line never kills the connection.
 |---|---|---|---|
 | `hello` | — | name, version, protocol, caps, pid, started_at_ms | M1 |
 | `ping` | — | `{pong: true, now_ms}` | M1 |
-| `state.get` | `{new_per_day}` | `{due, unread, stale_sec, reviews_7d, streak_days, core_version, uptime_sec}` | M5 |
+| `state.get` | `{new_per_day}` | `{due, unread, pending, stale_sec, reviews_7d, streak_days, core_version, uptime_sec, generator_ready, generator_error}` | M5 |
 | `lesson.next` | — | next due card + queue depth | M2 |
 | `lesson.reveal` | `{card_id}` | answer + explanation, records nothing | M3 |
 | `lesson.grade` | `{card_id, grade, elapsed_ms}` | updated schedule | M2 |
@@ -88,6 +88,12 @@ unknown params are ignored; a bad line never kills the connection.
 | `feed.refresh` | — | refresh accepted | M4 |
 | `feed.touch` | `{item_id}` | `{created}`; schedules a recall card | M7 |
 | `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}`; one claim per local day | M6 |
+| `generate.run` | `{topic?, count?}` | generation accepted; the worker calls the provider | M9 |
+| `inbox.list` | `{limit}` | pending cards + pending count | M9 |
+| `inbox.approve` | `{card_id}` | moves a pending card into the new-card queue | M9 |
+| `card.dismiss` | `{card_id}` | deactivates a non-authored card | M9 |
+| `settings.get` | — | provider view without the key | M10 |
+| `settings.set` | `{provider, model, api_key?, base_url?, topics?, per_day?}` | validated view; writes and applies live | M10 |
 
 Requests are capped at 1 MiB per line (`line_too_long` past that), and a bad
 line never closes the connection.
@@ -165,7 +171,7 @@ exist on day one. Upgrading later is a contained change.
 | Surface | Kind | Behavior |
 |---|---|---|
 | Bar widget | `bar-widget` | glyph, due badge, tooltip with due + unread, left = panel, right = refresh |
-| Panel | loaded by the widget | two tabs: lesson reader and news list, keyboard driven |
+| Panel | loaded by the widget | four tabs: lessons, news, inbox, settings; keyboard driven |
 | Desktop card | loaded by the service | dashboard grid on `WlrLayer.Bottom`, empty input mask, off by default |
 | Notification | `omarchy-notification-send` | max 1/day, opt-in, action opens the panel |
 
