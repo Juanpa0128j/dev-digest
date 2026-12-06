@@ -39,7 +39,8 @@ Options:
                          or ~/.local/state/omarchy/devdigest/state.db]
   --corpus <dir>        Lesson corpus directory
                         [default: ~/.config/omarchy/plugins/jp.devdigest/corpus]
-  --import <file>       Import a .json, .csv or .tsv deck of recall cards, then exit
+  --import <file>       Import a .json, .csv, .tsv or .md deck, then exit.
+                        Repeat the flag to import several decks at once.
   --stdio               Serve NDJSON on stdin/stdout instead of a socket
   -h, --help            Print this help
   -V, --version         Print version
@@ -54,7 +55,7 @@ struct Cli {
     idle_exit: u64,
     db: PathBuf,
     corpus: PathBuf,
-    import: Option<PathBuf>,
+    import: Vec<PathBuf>,
     stdio: bool,
 }
 
@@ -124,15 +125,28 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         .with_context(|| format!("cannot open database {}", cli.db.display()))?;
 
     // Import is a one-shot command: it never binds the socket or loads a corpus.
-    if let Some(path) = &cli.import {
-        let deck = deck::parse(path).map_err(|message| anyhow::anyhow!("{message}"))?;
-        let stats = store
-            .import_recall(&deck.name, &deck.cards, crate::state::now_ms())
-            .with_context(|| format!("cannot import {}", path.display()))?;
-        println!(
-            "imported {} cards ({} skipped)",
-            stats.imported, stats.skipped
-        );
+    if !cli.import.is_empty() {
+        let mut total = crate::store::ImportStats::default();
+        for path in &cli.import {
+            let deck = deck::parse(path).map_err(|message| anyhow::anyhow!("{message}"))?;
+            let stats = store
+                .import_recall(&deck.name, &deck.cards, crate::state::now_ms())
+                .with_context(|| format!("cannot import {}", path.display()))?;
+            println!(
+                "{}: imported {} cards ({} skipped)",
+                path.display(),
+                stats.imported,
+                stats.skipped
+            );
+            total.imported += stats.imported;
+            total.skipped += stats.skipped;
+        }
+        if cli.import.len() > 1 {
+            println!(
+                "total: imported {} cards ({} skipped)",
+                total.imported, total.skipped
+            );
+        }
         return Ok(());
     }
 
@@ -212,7 +226,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, ArgError> {
     let mut idle_exit = None;
     let mut db = None;
     let mut corpus = None;
-    let mut import = None;
+    let mut import = Vec::new();
     let mut stdio = false;
     let mut args = args;
 
@@ -242,7 +256,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, ArgError> {
             }
             "--import" => {
                 let value = args.next().ok_or(ArgError::MissingValue("--import"))?;
-                import = Some(PathBuf::from(value));
+                import.push(PathBuf::from(value));
             }
             "--stdio" => stdio = true,
             "-h" | "--help" => return Ok(Parsed::Help),

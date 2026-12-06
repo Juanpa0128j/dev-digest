@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Fetch the Coding-Flashcards decks and import them into the local database.
+#
+# Only the fetcher lives in this repo: the cards stay upstream, under their own
+# license (MIT for the Rust deck; the C deck has no license file, so keep it
+# local). Re-run this whenever the upstream decks change.
+#
+#   ./import-decks            # track main
+#   ./import-decks v1.2.0     # pin a tag
+
+set -euo pipefail
+
+ref="${1:-main}"
+base="https://raw.githubusercontent.com/ad-si/Coding-Flashcards/${ref}"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+core="${DEVDIGEST_CORE:-devdigest-core}"
+command -v "$core" >/dev/null 2>&1 || {
+  echo "devdigest-core is not on PATH; run ./install first" >&2
+  exit 1
+}
+
+for deck in rust c; do
+  echo "fetching ${deck}/cards.md (${ref})"
+  curl -fsSL --max-time 60 "${base}/${deck}/cards.md" -o "${tmp}/${deck}.md"
+done
+
+"$core" --import "${tmp}/rust.md" --import "${tmp}/c.md"

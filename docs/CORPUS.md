@@ -124,3 +124,7 @@ scheduler and are not stored here:
 
 Both are `question.type: recall`: no options, and the answer is revealed before
 grading. They live only in SQLite, and `corpus.reload` never deactivates them.
+
+Public deck repositories can be imported without touching this folder:
+`devdigest-core --import rust.md` understands the Coding-Flashcards Markdown
+shape, and `./import-decks` fetches the Rust and C decks. See `docs/SOURCES.md`.

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::corpus::{Lesson, Question, Snippet};
 
-const MAX_PROMPT_CHARS: usize = 400;
+const MAX_PROMPT_CHARS: usize = 800;
 const MAX_ANSWER_CHARS: usize = 2_000;
 
 impl Store {

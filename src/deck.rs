@@ -43,9 +43,12 @@ pub fn parse(path: &Path) -> Result<Deck, String> {
         .and_then(|ext| ext.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !matches!(extension.as_str(), "json" | "csv" | "tsv" | "txt") {
+    if !matches!(
+        extension.as_str(),
+        "json" | "csv" | "tsv" | "txt" | "md" | "markdown"
+    ) {
         return Err(format!(
-            "unsupported import format '{extension}': use .json, .csv or .tsv"
+            "unsupported import format '{extension}': use .json, .csv, .tsv or .md"
         ));
     }
     let text = std::fs::read_to_string(path)
@@ -53,6 +56,7 @@ pub fn parse(path: &Path) -> Result<Deck, String> {
     match extension.as_str() {
         "json" => parse_json(&text, name),
         "csv" => Ok(parse_rows(&text, ',', name)),
+        "md" | "markdown" => Ok(parse_markdown(&text, name)),
         _ => Ok(parse_rows(&text, '\t', name)),
     }
 }
@@ -124,6 +128,105 @@ fn is_header(row: &[String]) -> bool {
         row[0].trim().to_ascii_lowercase().as_str(),
         "prompt" | "front" | "question" | "term"
     )
+}
+
+/// The `Coding-Flashcards` shape: YAML frontmatter with a `name`, then cards
+/// separated by `---`, each split into question and answer by a `. . .` line.
+/// Fences are not used for splitting: one upstream card has a corrupted closing
+/// fence, and no card contains a `---` line of its own.
+fn parse_markdown(text: &str, name: String) -> Deck {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let mut name = name;
+    if lines.first().is_some_and(|line| line.trim() == "---")
+        && let Some(end) = lines
+            .iter()
+            .skip(1)
+            .position(|line| line.trim() == "---")
+            .map(|index| index + 1)
+    {
+        for line in &lines[1..end] {
+            if let Some(value) = line.trim().strip_prefix("name:") {
+                name = value.trim().to_string();
+            }
+        }
+        lines = lines[end + 1..].to_vec();
+    }
+
+    let mut cards = Vec::new();
+    let track = track_name(&name);
+    let mut block: Vec<&str> = Vec::new();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in lines {
+        if line.trim() == "---" {
+            blocks.push(std::mem::take(&mut block));
+        } else {
+            block.push(line);
+        }
+    }
+    blocks.push(block);
+
+    for block in blocks {
+        let Some(split) = block.iter().position(|line| line.trim() == ". . .") else {
+            continue;
+        };
+        let prompt = clean_markdown(&block[..split].join("\n"));
+        let answer = clean_markdown(&block[split + 1..].join("\n"));
+        if prompt.is_empty() || answer.is_empty() {
+            continue;
+        }
+        cards.push(RecallDraft {
+            prompt,
+            answer,
+            source: String::new(),
+            track: track.clone(),
+            concept: String::new(),
+        });
+    }
+    Deck { name, cards }
+}
+
+/// "Rust Flashcards" becomes the `rust` track; an unfamiliar name is kept.
+fn track_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let trimmed = trimmed
+        .strip_suffix(" Flashcards")
+        .unwrap_or(trimmed)
+        .trim();
+    if trimmed.is_empty() {
+        name.trim().to_lowercase()
+    } else {
+        trimmed.to_lowercase()
+    }
+}
+
+/// Keep line breaks (code answers need them), drop fence markers, inline
+/// backticks and bold markers, and collapse runs of blank lines.
+fn clean_markdown(text: &str) -> String {
+    let mut kept = String::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            continue;
+        }
+        kept.push_str(line.trim_end());
+        kept.push('\n');
+    }
+    let kept = kept.replace('`', "").replace("**", "");
+
+    let mut out = String::new();
+    let mut blank = false;
+    for line in kept.lines() {
+        if line.trim().is_empty() {
+            if blank {
+                continue;
+            }
+            blank = true;
+        } else {
+            blank = false;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.trim().to_string()
 }
 
 /// RFC 4180 enough for deck exports: doubled quotes escape a quote, and a

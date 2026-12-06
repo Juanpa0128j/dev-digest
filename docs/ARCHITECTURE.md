@@ -110,7 +110,8 @@ Origin is load-bearing in three places:
 
 Imports are deduplicated by the SHA-256 of the prompt: importing the same file
 twice adds nothing. Feed pills use `feed:<item id>`, so the same headline cannot
-create two cards.
+create two cards. `--import` accepts JSON, CSV/TSV and the Coding-Flashcards
+Markdown shape; `docs/SOURCES.md` covers where those decks come from.
 
 ### Scheduling
 
@@ -126,8 +127,9 @@ makes every transition testable.
 
 Ease never drops below 1.3. Due counts are `due_review_count + new_allowance`,
 where the allowance is `newPerDay` minus cards first reviewed today. New cards
-are interleaved between tracks so the queue alternates Rust and software
-engineering.
+come from the track with the fewest cards introduced today, so any number of
+tracks (rust, c, cpp, agents, swe, architecture) round-robins instead of one
+subject dominating.
 
 ## News pipeline
 

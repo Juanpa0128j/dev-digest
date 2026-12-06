@@ -73,3 +73,40 @@ fn unknown_extension_is_rejected() {
     let err = parse(Path::new("deck.xlsx")).unwrap_err();
     assert!(err.contains("unsupported"), "{err}");
 }
+
+#[test]
+fn markdown_deck_reads_cards_and_track() {
+    let text = "---\nname: Rust Flashcards\n---\n\n---\n\nWhat is `cargo new`?\n\n. . .\n\n```sh\ncargo new hello\n```\n\n---\n\nSecond?\n\n. . .\n\nSecond answer.\n";
+    let deck = parse_markdown(text, "fallback".to_string());
+    assert_eq!(deck.name, "Rust Flashcards");
+    assert_eq!(deck.cards.len(), 2);
+    assert_eq!(deck.cards[0].track, "rust");
+    assert_eq!(deck.cards[0].prompt, "What is cargo new?");
+    assert_eq!(deck.cards[0].answer, "cargo new hello");
+    assert_eq!(deck.cards[1].answer, "Second answer.");
+}
+
+#[test]
+fn markdown_skips_incomplete_blocks() {
+    let text =
+        "---\nname: C Flashcards\n---\n\n---\n\nno separator here\n\n---\n\nQ\n\n. . .\n\nA\n";
+    let deck = parse_markdown(text, "x".to_string());
+    assert_eq!(deck.cards.len(), 1);
+    assert_eq!(deck.cards[0].prompt, "Q");
+    assert_eq!(deck.cards[0].track, "c");
+}
+
+#[test]
+fn markdown_preserves_code_indentation() {
+    let text = "---\nname: C Flashcards\n---\n\n---\n\nQ\n\n. . .\n\n```c\nint main() {\n  return 0;\n}\n```\n";
+    let deck = parse_markdown(text, "c".to_string());
+    assert_eq!(deck.cards[0].answer, "int main() {\n  return 0;\n}");
+}
+
+#[test]
+fn markdown_split_ignores_a_corrupted_fence() {
+    let text = "---\nname: X Flashcards\n---\n\n---\n\nQ1\n\n```text\ntree\n```gration.rs\n```\n\n. . .\n\nA1\n\n---\n\nQ2\n\n. . .\n\nA2\n";
+    let deck = parse_markdown(text, "x".to_string());
+    assert_eq!(deck.cards.len(), 2);
+    assert_eq!(deck.cards[1].prompt, "Q2");
+}

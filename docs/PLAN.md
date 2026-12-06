@@ -136,8 +136,11 @@ into the shell.
 
 Scheduler: SM-2 for v1 (ease factor, interval, reps, lapses), behind a `Scheduler` trait
 so FSRS can replace it without touching the DB schema. Grades: again / hard / good / easy.
-Daily queue: due cards first, then up to `newPerDay` new cards, alternating tracks so a
-three-card day is rust, swe, rust rather than a week of one subject.
+Daily queue: due cards first, then up to `newPerDay` new cards, taken from the
+track with the fewest introductions today so any number of tracks round-robins.
+
+A track is a lowercase slug rather than a fixed enum, so `c`, `cpp`, `agents` and
+`architecture` need no code change to appear.
 
 Reader flow: one card at a time. Pick an option, reveal the answer and explanation
 (`lesson.reveal`, read-only), then self-grade (`lesson.grade`, the scheduler input).
@@ -195,6 +198,7 @@ chose.
 | M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | done |
 | M6 | notifications, install polish, validate, README | packaging, supply chain | done |
 | M7 | recall cards: feed pills, `--import`, schema v3 | schema migration, dedupe, CSV parsing, keeping runtime rows out of reload | done |
+| M8 | Markdown deck import and `./import-decks` | parsing an upstream format, license boundaries, sourcing research | done |
 
 ## Decisions
 
@@ -205,6 +209,7 @@ chose.
 | Content | curated corpus + feed links, no LLM | no keys, no cost, offline-testable, no hallucinated facts |
 | Dynamic cards | recall kind + `--import`, not generated choices | a wrong generated question teaches a wrong fact; recall + import adds volume without inventing answers |
 | Feed pills | created on link open, due next day | "opened" is the strongest local signal that you read it; clear-on-open stays a separate action |
+| Ready-made content | import public decks, don't scrape or generate them | 600+ real cards now; C++ and freshness still need the generator |
 | Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
 | v1 scope | learning first, news second | proven pipeline before the second source type |
 | Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |

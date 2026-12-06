@@ -43,15 +43,21 @@ impl Store {
         let new_id: Option<String> = self
             .conn
             .query_row(
+                // Pick from the track with the fewest cards introduced today,
+                // so any number of tracks round-robins instead of the old
+                // hard-coded rust/swe pair.
                 "SELECT c.id FROM cards c
                  JOIN schedule s ON s.card_id = c.id
                  WHERE c.active = 1 AND c.origin <> 'feed'
                    AND s.first_reviewed_at_ms IS NULL
-                 ORDER BY CASE WHEN c.track = ?1 THEN 0 ELSE 1 END, c.id ASC
+                 ORDER BY (
+                     SELECT COUNT(*) FROM cards c2
+                     JOIN schedule s2 ON s2.card_id = c2.id
+                     WHERE c2.track = c.track AND c2.active = 1
+                       AND s2.first_reviewed_at_ms >= ?1
+                 ) ASC, c.id ASC
                  LIMIT 1",
-                // Alternate the track as cards are introduced, so a three-card
-                // day is rust, swe, rust rather than a week of one subject.
-                [preferred_track(self.new_today(now_ms)?)],
+                [day_start_ms(now_ms)],
                 |row| row.get(0),
             )
             .optional()?;
@@ -273,14 +279,5 @@ impl Store {
             reviews_7d: reviews_7d as u64,
             streak_days,
         })
-    }
-}
-
-/// New cards alternate between tracks as they are introduced.
-fn preferred_track(new_today: u64) -> &'static str {
-    if new_today.is_multiple_of(2) {
-        "rust"
-    } else {
-        "swe"
     }
 }

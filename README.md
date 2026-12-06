@@ -103,6 +103,10 @@ devdigest-core --import my-cards.csv
 
 # JSON: an object with a deck name, or a bare array of cards.
 devdigest-core --import my-cards.json
+
+# Markdown: the Coding-Flashcards shape (`---` between cards, `. . .` between
+# question and answer). Repeat the flag to import several files.
+devdigest-core --import rust.md --import c.md
 ```
 
 ```json
@@ -114,8 +118,20 @@ devdigest-core --import my-cards.json
 
 HTML from Anki-style exports (`<b>`, `<div>`, `&nbsp;`) is flattened to plain
 text. Cards are deduplicated by prompt, so importing the same file twice is a
-no-op. `imported N cards (M skipped)` is printed and the command exits; it does
-not touch the running daemon or the socket.
+no-op. `file: imported N cards (M skipped)` is printed and the command exits; it
+does not touch the running daemon or the socket.
+
+#### Seeding from a public deck
+
+```bash
+./import-decks              # Rust (557) + C (46) from Coding-Flashcards
+./import-decks v1.2.0       # pin a release
+```
+
+The script fetches the upstream Markdown decks at runtime; nothing is bundled in
+this repository. The Rust deck is MIT. The C deck upstream has no license file,
+so treat it as personal use. See [`docs/SOURCES.md`](docs/SOURCES.md) for the
+rest of the sources considered and why there is no single feed.
 
 ### Settings
 
@@ -145,7 +161,7 @@ marks news seen.
 
 | Path | Contents |
 |---|---|
-| `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering); the authored spine |
+| `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering); the authored spine. Imported decks live in SQLite, not here. |
 | `~/.local/state/omarchy/devdigest/state.db` | SQLite: cards, schedules, reviews, news, feed cache |
 | `~/.local/bin/devdigest-core` | the daemon binary |
 | `$XDG_RUNTIME_DIR/devdigest.sock` | NDJSON socket, mode 0600 |
@@ -189,6 +205,7 @@ Details live in the docs:
 | [`docs/REVIEW.md`](docs/REVIEW.md) | a reviewer's route through the code, invariants, risk areas, known gaps |
 | [`docs/PLAN.md`](docs/PLAN.md) | product decisions, protocol history, milestones |
 | [`docs/CORPUS.md`](docs/CORPUS.md) | lesson file schema and writing rules |
+| [`docs/SOURCES.md`](docs/SOURCES.md) | where ready-made cards come from, licenses and coverage gaps |
 | [`docs/FEEDS.md`](docs/FEEDS.md) | news sources, weights, throttles |
 
 ## Development

@@ -41,6 +41,29 @@ fn new_cards_alternate_between_tracks() {
 }
 
 #[test]
+fn new_cards_rotate_across_every_track() {
+    let dir = two_track_corpus();
+    let c_dir = dir.path().join("c");
+    std::fs::create_dir_all(&c_dir).unwrap();
+    let c_lesson = LESSON
+        .replace("id: rust.alpha-lesson", "id: c.alpha-lesson")
+        .replace("track: rust", "track: c");
+    std::fs::write(c_dir.join("alpha-lesson.md"), c_lesson).unwrap();
+
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let card = store.next_card(3, NOW).unwrap().expect("new card");
+        seen.push(card.track);
+        store.grade(&card.id, Grade::Good, 0, NOW).unwrap();
+    }
+    seen.sort();
+    assert_eq!(seen, vec!["c", "rust", "swe"]);
+}
+
+#[test]
 fn loads_lessons_and_creates_schedules() {
     let dir = corpus_dir();
     let mut store = Store::open_in_memory().unwrap();

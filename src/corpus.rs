@@ -9,9 +9,18 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-pub const TRACKS: [&str; 2] = ["rust", "swe"];
 pub const MAX_BODY_WORDS: usize = 180;
 pub const MIN_BODY_WORDS: usize = 60;
+
+/// A track is a slug, not a fixed enum: authored lessons and imported decks may
+/// add c, cpp, agents, architecture and anything else.
+fn valid_track(track: &str) -> bool {
+    !track.is_empty()
+        && track.len() <= 32
+        && track
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snippet {
@@ -223,11 +232,10 @@ fn split_front_matter(text: &str) -> Result<(&str, &str), String> {
 }
 
 fn validate(front: &FrontMatter, body: &str) -> Result<(), String> {
-    if !TRACKS.contains(&front.track.as_str()) {
+    if !valid_track(&front.track) {
         return Err(format!(
-            "track '{}' must be one of {}",
-            front.track,
-            TRACKS.join(", ")
+            "track '{}' must be a lowercase slug of 1-32 characters (a-z, 0-9, -, _)",
+            front.track
         ));
     }
     let prefix = format!("{}.", front.track);

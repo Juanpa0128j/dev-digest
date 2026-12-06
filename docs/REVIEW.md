@@ -72,14 +72,14 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 | Panel sizing | `Panel.qml`: content lives in a `Component` scope, so `viewHeight` is read via `loadedContent` |
 | Layer shell | `Desktop.qml`: `WlrLayer.Bottom`, empty `Region`, `exclusiveZone: 0`, one window per output |
 | Reminder | `src/store/reminder.rs`, `Service.qml`: local-day boundary, no duplicate on restart |
-| Import parsing | `src/deck.rs`: quote handling, HTML stripping, empty rows, dedupe by prompt |
+| Import parsing | `src/deck.rs`: quote handling, HTML stripping, Markdown blocks, empty rows, dedupe by prompt |
 | Origin isolation | `src/store/corpus.rs`, `src/store/cards.rs`: reload scope, new-card queries |
 
 ## Run it
 
 ```bash
 ./dev check                 # fmt --check, clippy -D warnings, tests, manifest validate
-./dev test                  # 106 tests
+./dev test                  # 111 tests
 omarchy plugin validate .
 ```
 
@@ -112,6 +112,10 @@ opens the popup; `Tab` switches to news.
 - Imports dedupe by prompt, so updating an answer under the same prompt is
   ignored unless the old card is deleted first.
 - `.apkg` (Anki's binary package) is not supported; export to CSV/TSV or JSON.
+- The Markdown importer assumes the Coding-Flashcards shape. A deck that uses
+  `---` inside a card would split early; none of the upstream cards do.
+- Imported cards are personal-use only where the upstream deck says so; the
+  repository ships the fetcher, not the content.
 - One fixed schedule and no settings for the news window (7 days) or retention
   (30 days); they are constants with tests.
 - `newPerDay` can be raised to 50 but the corpus is smaller than that.
