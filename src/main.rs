@@ -183,6 +183,18 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let client = reqwest::Client::builder()
         .user_agent("devdigest/0.1 (+https://github.com/Juanpa0128j/dev-digest)")
         .timeout(Duration::from_secs(15))
+        // A redirect must never replay the bearer token over plaintext.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let downgrade = attempt
+                .previous()
+                .last()
+                .is_some_and(|prev| prev.scheme() == "https" && attempt.url().scheme() != "https");
+            if downgrade || attempt.previous().len() >= 10 {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .context("cannot build the HTTP client")?;
     let (refresh_tx, refresh_rx): (

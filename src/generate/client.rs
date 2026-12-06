@@ -29,7 +29,7 @@ pub(super) async fn text(
     topic: &str,
     count: u32,
 ) -> Result<Completion, String> {
-    let url = format!("{}/chat/completions", config.base_url);
+    let url = chat_url(config)?;
     let body = serde_json::json!({
         "model": config.model,
         "temperature": 0.4,
@@ -64,6 +64,18 @@ pub(super) async fn text(
         return Err(format!("{status}: {}", truncate(&text, 300)));
     }
     content_of(&text)
+}
+
+/// Checked again here, not only when settings are saved: the provider base can
+/// also arrive from a config file or an env override, and a key must never go
+/// out over plaintext.
+pub(super) fn chat_url(config: &Config) -> Result<String, String> {
+    super::validate_base_url(&config.base_url)
+        .map_err(|err| format!("refusing to send the key to {}: {err}", config.base_url))?;
+    Ok(format!(
+        "{}/chat/completions",
+        config.base_url.trim_end_matches('/')
+    ))
 }
 
 /// Enough room for one reasoning model pass plus the cards themselves. A card

@@ -393,14 +393,25 @@ pub(crate) fn session_for(path: &Path) -> String {
 
 fn validate_base_url(value: &str) -> Result<(), String> {
     let url = url::Url::parse(value).map_err(|_| "base URL is not a valid URL".to_string())?;
-    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
-    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+    if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback(&url)) {
         return Err("base URL must be https (http only for localhost)".to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("base URL must not contain credentials".to_string());
     }
     Ok(())
+}
+
+/// `localhost`, any 127.0.0.0/8 address, or any IPv6 loopback.
+fn is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 fn topics_or_default(topics: Vec<String>) -> Vec<String> {

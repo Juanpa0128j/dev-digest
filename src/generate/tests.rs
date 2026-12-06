@@ -1,6 +1,18 @@
-use super::client::{content_of, opencode_base};
+use super::client::{chat_url, content_of, opencode_base};
 use super::*;
 use std::path::Path;
+
+fn config_with_base(base_url: &str) -> Config {
+    Config {
+        provider: Provider::OpenAiCompatible,
+        base_url: base_url.to_string(),
+        model: "m".to_string(),
+        api_key: "k".to_string(),
+        session: String::new(),
+        topics: vec!["rust".to_string()],
+        per_batch: 1,
+    }
+}
 
 fn valid_card(prompt: &str) -> String {
     format!(
@@ -227,6 +239,43 @@ fn openai_requires_a_key_and_https() {
     )
     .unwrap();
     assert_eq!(local_http.provider, Provider::OpenAiCompatible);
+}
+
+#[test]
+fn local_http_endpoints_are_allowed() {
+    for base in [
+        "http://localhost:8080/v1",
+        "http://localhost.:8080/v1",
+        "http://127.0.0.1:8080/v1",
+        "http://127.0.0.4:8080/v1",
+        "http://[::1]:8080/v1",
+        "https://api.example.com/v1",
+    ] {
+        assert!(chat_url(&config_with_base(base)).is_ok(), "{base}");
+    }
+}
+
+#[test]
+fn a_remote_http_endpoint_is_refused_at_send_time() {
+    for base in [
+        "http://example.com/v1",
+        "http://10.0.0.5:8080/v1",
+        "http://localhost.evil.com/v1",
+        "http://127.0.0.1.nip.io/v1",
+    ] {
+        let error = chat_url(&config_with_base(base)).unwrap_err();
+        assert!(
+            error.contains("refusing to send the key"),
+            "{base}: {error}"
+        );
+        assert!(error.contains("https"), "{base}: {error}");
+    }
+}
+
+#[test]
+fn base_urls_cannot_carry_credentials() {
+    let error = chat_url(&config_with_base("https://user:pass@example.com/v1")).unwrap_err();
+    assert!(error.contains("must not contain credentials"), "{error}");
 }
 
 #[test]
