@@ -25,6 +25,7 @@ Panel {
   // Two views in one card; Tab (or a click) swaps them.
   property string tab: "lessons"
   readonly property int unreadCount: root.service ? Math.max(0, root.service.unread || 0) : 0
+  readonly property int pendingCount: root.service ? Math.max(0, root.service.inboxPending || 0) : 0
   // The two views live in the KeyboardPanel component below, whose ids are not
   // visible from here; the content root reports its active view height instead.
   readonly property real activeViewHeight: panel.loadedContent
@@ -75,10 +76,9 @@ Panel {
   }
 
   function setTab(name) {
-    if (name !== "lessons" && name !== "news") return
+    if (name !== "lessons" && name !== "news" && name !== "inbox") return
     if (root.tab === name) return
     root.tab = name
-    scroll.contentY = 0
     // Opening the news tab with nothing cached pulls the list without
     // touching the seen state.
     if (name === "news" && root.service
@@ -246,10 +246,12 @@ Panel {
       implicitHeight: contentColumn.implicitHeight
       // Read by the panel root, which cannot see this component's ids.
       property real viewHeight: root.tab === "news"
-        ? newsView.implicitHeight : lessonView.implicitHeight
+        ? newsView.implicitHeight
+        : root.tab === "inbox" ? inboxView.implicitHeight : lessonView.implicitHeight
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
         if (root.tab === "news") newsView.moveSelection(dy !== 0 ? dy : dx)
+        else if (root.tab === "inbox") inboxView.move(dy !== 0 ? dy : dx)
         else root.movePick(dx, dy)
       }
       onActivateRequested: {
@@ -257,14 +259,30 @@ Panel {
           newsView.activate()
           return
         }
+        if (root.tab === "inbox") {
+          inboxView.approve()
+          return
+        }
         if (root.phase === "reading" && (root.picked >= 0 || root.isRecall)) root.check()
         else if (root.phase === "graded" || root.phase === "empty" || root.phase === "offline") root.reload()
       }
       onCloseRequested: root.close()
       onTabRequested: function(direction) {
-        root.setTab(root.tab === "lessons" ? "news" : "lessons")
+        var order = ["lessons", "news", "inbox"]
+        var index = order.indexOf(root.tab)
+        var step = direction < 0 ? -1 : 1
+        var next = order[(index + step + order.length) % order.length]
+        root.setTab(next)
+        if (next === "inbox") inboxView.load()
       }
       onTextKey: function(t) {
+        if (root.tab === "inbox") {
+          if (t === "a" || t === "A") inboxView.approve()
+          else if (t === "x" || t === "X") inboxView.discard()
+          else if (t === "g" || t === "G") inboxView.generate()
+          else if (t === "r" || t === "R") inboxView.load()
+          return
+        }
         if (root.tab === "news") {
           // 1-4 are lesson shortcuts and intentionally do nothing here.
           if (t === "r" || t === "R") {
@@ -281,6 +299,14 @@ Panel {
           if (root.phase === "reading") root.pick(n - 1)
           else if (root.phase === "revealed") root.grade(n)
         }
+      }
+
+      Connections {
+        target: root
+        function onOpenedChanged() {
+          if (root.opened && root.tab === "inbox") inboxView.load()
+        }
+        function onTabChanged() { scroll.contentY = 0 }
       }
 
       Column {
@@ -347,6 +373,43 @@ Panel {
               onClicked: root.setTab("news")
             }
           }
+
+          Item {
+            width: inboxLabels.implicitWidth
+            height: inboxLabels.implicitHeight
+
+            Row {
+              id: inboxLabels
+              spacing: Style.space(4)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "INBOX"
+                color: root.tab === "inbox" ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.5)
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                font.letterSpacing: 1
+              }
+
+              Text {
+                visible: root.pendingCount > 0
+                textFormat: Text.PlainText
+                text: String(root.pendingCount)
+                color: Commons.Color.accent
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.setTab("inbox")
+                inboxView.load()
+              }
+            }
+          }
         }
 
         Flickable {
@@ -382,6 +445,15 @@ Panel {
           NewsView {
             id: newsView
             visible: root.tab === "news"
+            width: scroll.width
+            service: root.service
+            foreground: root.contentForeground
+            fontFamily: root.contentFontFamily
+          }
+
+          InboxView {
+            id: inboxView
+            visible: root.tab === "inbox"
             width: scroll.width
             service: root.service
             foreground: root.contentForeground

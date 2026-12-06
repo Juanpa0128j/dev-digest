@@ -22,7 +22,7 @@ impl Store {
             .query_row(
                 "SELECT c.id FROM cards c
                  JOIN schedule s ON s.card_id = c.id
-                 WHERE c.active = 1 AND (s.reps > 0 OR s.lapses > 0) AND s.due_at_ms <= ?1
+                 WHERE c.active = 1 AND c.pending = 0 AND (s.reps > 0 OR s.lapses > 0) AND s.due_at_ms <= ?1
                  ORDER BY s.due_at_ms ASC, c.id ASC
                  LIMIT 1",
                 [now_ms],
@@ -48,7 +48,7 @@ impl Store {
                 // hard-coded rust/swe pair.
                 "SELECT c.id FROM cards c
                  JOIN schedule s ON s.card_id = c.id
-                 WHERE c.active = 1 AND c.origin <> 'feed'
+                 WHERE c.active = 1 AND c.pending = 0 AND c.origin <> 'feed'
                    AND s.first_reviewed_at_ms IS NULL
                  ORDER BY (
                      SELECT COUNT(*) FROM cards c2
@@ -188,7 +188,7 @@ impl Store {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM cards c
              JOIN schedule s ON s.card_id = c.id
-             WHERE c.active = 1 AND (s.reps > 0 OR s.lapses > 0) AND s.due_at_ms <= ?1",
+             WHERE c.active = 1 AND c.pending = 0 AND (s.reps > 0 OR s.lapses > 0) AND s.due_at_ms <= ?1",
             [now_ms],
             |row| row.get(0),
         )?;
@@ -206,7 +206,7 @@ impl Store {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM cards c
              JOIN schedule s ON s.card_id = c.id
-             WHERE c.active = 1 AND c.origin <> 'feed'
+             WHERE c.active = 1 AND c.pending = 0 AND c.origin <> 'feed'
                AND s.first_reviewed_at_ms IS NULL",
             [],
             |row| row.get(0),
@@ -219,7 +219,7 @@ impl Store {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM cards c
              JOIN schedule s ON s.card_id = c.id
-             WHERE c.active = 1 AND c.origin <> 'feed'
+             WHERE c.active = 1 AND c.pending = 0 AND c.origin <> 'feed'
                AND s.first_reviewed_at_ms IS NOT NULL
                AND s.first_reviewed_at_ms >= ?1",
             [start],

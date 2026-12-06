@@ -4,6 +4,7 @@ mod corpus;
 mod deck;
 mod dispatch;
 mod feeds;
+mod generate;
 mod news;
 mod protocol;
 mod scheduler;
@@ -150,6 +151,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    let generator = match generate::load() {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "generator configuration ignored");
+            None
+        }
+    };
+
     if cli.corpus.is_dir() {
         let stats = store
             .load_corpus(&cli.corpus)
@@ -186,18 +195,33 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         (Some(tx), Some(rx))
     };
 
+    let (generate_tx, generate_rx): (
+        Option<mpsc::UnboundedSender<generate::Job>>,
+        Option<mpsc::UnboundedReceiver<generate::Job>>,
+    ) = if cli.stdio || generator.is_none() {
+        (None, None)
+    } else {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    };
+
     let state = Arc::new(AppState::new(
         protocol::VERSION,
         store,
         cli.corpus,
         client,
         refresh_tx,
+        generate_tx,
+        generator,
     ));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("cannot start the tokio runtime")?;
     runtime.block_on(async {
+        if let Some(rx) = generate_rx {
+            generate::spawn(Arc::clone(&state), rx);
+        }
         if cli.stdio {
             server::run_stdio(state).await
         } else {

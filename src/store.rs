@@ -5,10 +5,18 @@ use std::time::Duration;
 
 use chrono::{Local, TimeZone};
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 
 use schema::MIGRATIONS;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Stable short id for a deck prompt or a generated card.
+pub(crate) fn short_hash(value: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(value.as_bytes());
+    format!("{:x}", hasher.finalize())[..16].to_string()
+}
 
 pub struct Store {
     conn: Connection,
@@ -78,6 +86,7 @@ pub fn day_start_ms(now_ms: i64) -> i64 {
 mod cards;
 mod corpus;
 mod feeds;
+mod inbox;
 mod recall;
 mod reminder;
 mod schema;

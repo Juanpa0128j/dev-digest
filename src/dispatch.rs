@@ -37,6 +37,23 @@ struct ItemIdParams {
 }
 
 #[derive(Debug, Default, Deserialize)]
+struct GenerateParams {
+    #[serde(default)]
+    topic: Option<String>,
+    #[serde(default)]
+    count: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct InboxParams {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+const DEFAULT_INBOX_LIMIT: i64 = 20;
+const MAX_INBOX_LIMIT: i64 = 50;
+
+#[derive(Debug, Default, Deserialize)]
 struct FeedListParams {
     #[serde(default)]
     limit: Option<i64>,
@@ -192,6 +209,77 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
                 Err(err) => store_error(request.id, err),
             }
         }
+        "generate.run" => {
+            let params: GenerateParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            if !state.generator_ready() {
+                return Response::err(
+                    request.id,
+                    protocol::NOT_CONFIGURED,
+                    "no generator key is configured",
+                );
+            }
+            let topics = params.topic.and_then(|topic| {
+                let topic = topic.trim().to_lowercase();
+                (!topic.is_empty()).then_some(vec![topic])
+            });
+            let count = params.count.map(|count| count.clamp(1, 30) as u32);
+            if state.request_generate(topics, count) {
+                Response::ok(request.id, json!({"accepted": true}))
+            } else {
+                Response::err(
+                    request.id,
+                    protocol::INTERNAL,
+                    "the generation queue is unavailable",
+                )
+            }
+        }
+        "inbox.list" => {
+            let params: InboxParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            let limit = params
+                .limit
+                .unwrap_or(DEFAULT_INBOX_LIMIT)
+                .clamp(1, MAX_INBOX_LIMIT) as u32;
+            match state.inbox(limit) {
+                Ok((items, pending)) => {
+                    Response::ok(request.id, json!({"items": items, "pending": pending}))
+                }
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "inbox.approve" => {
+            let params: CardIdParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.approve(&params.card_id) {
+                Ok(approved) => Response::ok(request.id, json!({"approved": approved})),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "card.dismiss" => {
+            let params: CardIdParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.dismiss(&params.card_id) {
+                Ok(dismissed) => Response::ok(request.id, json!({"dismissed": dismissed})),
+                Err(err) => store_error(request.id, err),
+            }
+        }
         method => Response::err(
             request.id,
             protocol::UNKNOWN_METHOD,
@@ -249,6 +337,8 @@ mod tests {
             PathBuf::from("/nonexistent"),
             reqwest::Client::new(),
             None,
+            None,
+            None,
         ))
     }
 
@@ -266,6 +356,10 @@ mod tests {
         assert_eq!(result["caps"][8], "feed.refresh");
         assert_eq!(result["caps"][9], "feed.touch");
         assert_eq!(result["caps"][10], "reminder.claim");
+        assert_eq!(result["caps"][11], "generate.run");
+        assert_eq!(result["caps"][12], "inbox.list");
+        assert_eq!(result["caps"][13], "inbox.approve");
+        assert_eq!(result["caps"][14], "card.dismiss");
     }
 
     #[test]
@@ -364,6 +458,42 @@ mod tests {
     fn reminder_is_not_claimed_with_nothing_due() {
         let response = handle_line(&state(), r#"{"v":1,"id":8,"method":"reminder.claim"}"#);
         assert_eq!(response.result.expect("result")["claimed"], false);
+    }
+
+    #[test]
+    fn generate_is_rejected_without_a_key() {
+        let response = handle_line(&state(), r#"{"v":1,"id":11,"method":"generate.run"}"#);
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::NOT_CONFIGURED
+        );
+    }
+
+    #[test]
+    fn inbox_is_empty_on_a_fresh_store() {
+        let response = handle_line(&state(), r#"{"v":1,"id":12,"method":"inbox.list"}"#);
+        let result = response.result.expect("inbox result");
+        assert_eq!(result["items"], json!([]));
+        assert_eq!(result["pending"], 0);
+    }
+
+    #[test]
+    fn approving_an_unknown_card_is_false() {
+        let response = handle_line(
+            &state(),
+            r#"{"v":1,"id":13,"method":"inbox.approve","params":{"card_id":"nope"}}"#,
+        );
+        assert_eq!(response.result.expect("result")["approved"], false);
+    }
+
+    #[test]
+    fn dismissing_an_unknown_card_is_false() {
+        let response = handle_line(
+            &state(),
+            r#"{"v":1,"id":14,"method":"card.dismiss","params":{"card_id":"nope"}}"#,
+        );
+        assert_eq!(response.result.expect("result")["dismissed"], false);
     }
 
     #[test]

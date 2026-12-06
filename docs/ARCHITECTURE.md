@@ -28,6 +28,9 @@ through one local socket.
    treated as a failed spawn, and the client backs off (1 s doubling to 15 s).
 5. With no connected clients for 90 seconds the daemon exits. The next open
    starts it again.
+6. A generation worker consumes jobs from a channel. It is spawned only when a
+   generator key is configured and `--stdio` is not in use; the socket handler
+   never waits on the model.
 
 The QML side never treats the socket file's existence as proof of life: a killed
 daemon leaves the file behind, so the client always connects first and spawns
@@ -57,6 +60,10 @@ connection.
 | `feed.refresh` | — | `{accepted}` |
 | `feed.touch` | `{item_id}` | `{created}`; schedules a recall card for that item |
 | `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}` |
+| `generate.run` | `{topic?, count?}` | `{accepted}`; the worker does the network call |
+| `inbox.list` | `{limit}` | pending cards + pending count |
+| `inbox.approve` | `{card_id}` | `{approved}`; moves a pending card into the queue |
+| `card.dismiss` | `{card_id}` | `{dismissed}`; deactivates a non-authored card |
 
 Errors carry `{code, message}`: `bad_request`, `unsupported_version`,
 `unknown_method`, `line_too_long`, `invalid_params`, `no_lessons`,
@@ -68,11 +75,11 @@ scripts use it to exercise the real handlers without the shell.
 ## State and storage
 
 SQLite in `~/.local/state/omarchy/devdigest/state.db`, WAL, migrations keyed by
-`PRAGMA user_version` (currently v3).
+`PRAGMA user_version` (currently v4).
 
 | Table | Purpose |
 |---|---|
-| `cards` | one row per card: track, concept, source, content hash, lesson JSON, active, origin |
+| `cards` | one row per card: track, concept, source, content hash, lesson JSON, active, origin, pending |
 | `schedule` | per card: ease, interval, reps, lapses, due, first/last review |
 | `reviews` | append-only history: card, grade, elapsed, timestamp |
 | `sources` | per feed: ETag, Last-Modified, last fetch, last error |
@@ -94,6 +101,7 @@ records how the reader presents it.
 | `authored` | `choice` | `corpus/` on startup | new-card allowance |
 | `import` | `recall` | `--import` | new-card allowance |
 | `feed` | `recall` | `feed.touch` | review due next day |
+| `generated` | `choice` | `generate.run` | nothing until `inbox.approve` |
 
 A `recall` question has an empty `options` array and `answer: 0`; its `explain`
 is the text revealed. The panel skips option selection and reveals the answer on
@@ -107,6 +115,9 @@ Origin is load-bearing in three places:
    review of something you already read.
 3. A feed pill is inserted with `reps = 1` and `due_at = now + 1 day`, so it
    appears as a due review rather than competing for `newPerDay`.
+4. Generated cards are inserted with `pending = 1` and no schedule row at all;
+   every scheduler query filters `pending = 0`. Approving clears the flag and
+   creates the schedule in one transaction.
 
 Imports are deduplicated by the SHA-256 of the prompt: importing the same file
 twice adds nothing. Feed pills use `feed:<item id>`, so the same headline cannot
@@ -150,6 +161,26 @@ reports the count from before marking — the clear-on-open model.
 A manual refresh (`r`, or right-clicking the glyph) bypasses the per-source
 timers; the 15-minute tick does not.
 
+## Generation
+
+Optional and off unless `~/.config/omarchy/devdigest/generator.json` has an
+`api_key` (or `DEVDIGEST_LLM_API_KEY` is set). The file is read at daemon start;
+a malformed file is logged and ignored, and a world-readable file logs a warning.
+
+The request is one OpenAI-compatible `POST {base_url}/chat/completions` per
+topic. `generate.run` only enqueues; a worker makes the calls one topic at a time
+and inserts the results as `pending`.
+
+Every field is untrusted and checked before storage: concept ≤120 characters,
+body 15–160 words, prompt 10–160 characters, exactly four distinct options of
+≤90 characters, `answer` in 0..3, explain 10–600 characters. Duplicates inside a
+response are dropped and ids are `gen:<hash(topic+prompt)>`, so the same card
+cannot be stored twice. A wrong card is still possible; that is what the inbox
+is for.
+
+`per_day` caps generated cards per local day in `meta`. The key is never logged;
+provider errors carry the URL and a truncated body.
+
 ## QML surfaces
 
 **Bar widget** — one glyph, a due badge, a tooltip, and the popup loader. It
@@ -173,6 +204,11 @@ binding decides whether the reveal needs a selection first.
 
 Opening a headline in `NEWS` calls `feed.touch` before `Qt.openUrlExternally`, so
 the pill is recorded whether the link opens or not.
+
+**Inbox** — the third tab. It lists pending generated cards with the answer
+already marked, because the decision is whether to trust the card. `a`/`Enter`
+approves, `x` discards, `g` asks the daemon for a batch. It reloads on connect and
+while a generation is in flight, and shows the pending count in the header.
 
 **Desktop dashboard** — `Service.qml` loads `Desktop.qml` in a `Loader` gated by
 the `desktop` setting. `Desktop.qml` creates one `PanelWindow` per output on
@@ -203,6 +239,10 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 - `--import` reads a local file given on the command line. It opens the same
   SQLite database as the daemon (WAL allows the concurrent writer), writes cards,
   and exits without binding a socket.
+- The generator key is a file-read secret, mode 0600. Nothing is sent except the
+  topic prompt; no card text or review history leaves the machine.
+- Model output is treated as untrusted text: it is cleaned, bounded, validated,
+  rendered with `Text.PlainText`, and cannot reach the scheduler until approved.
 
 ## Failure modes
 
@@ -217,6 +257,9 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 | import file malformed | the command exits non-zero and prints the reason; nothing is written |
 | import contains a duplicate prompt | that card is skipped, the rest are stored |
 | feed item has no summary | no pill is created; the item is still marked seen |
+| generator not configured | `generate.run` returns `not_configured`; the rest works |
+| provider 4xx/5xx or timeout | that topic's error is recorded; other topics still store |
+| model returns invalid JSON | no cards from that topic; the reason is logged |
 | SQLite locked | WAL allows the read path to continue; writes retry on next call |
 | panel opened offline | reader shows "core offline" and keeps the last card if any |
 

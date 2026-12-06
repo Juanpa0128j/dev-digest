@@ -9,7 +9,9 @@ version is `docs/ARCHITECTURE.md`; the product plan and decisions are in
 An Omarchy shell plugin (`jp.devdigest`) with a QML front end and a Rust daemon.
 The daemon owns SQLite, a 16-lesson authored corpus, SM-2 scheduling and an
 11-feed news refresher. Cards also arrive at runtime: opening a headline creates
-a recall card for tomorrow, and `--import` loads a CSV/TSV/JSON deck. The QML side
+a recall card for tomorrow, and `--import` loads a CSV/TSV/Markdown deck. An
+optional generator writes multiple-choice cards into an inbox; nothing is
+scheduled until a human approves it. The QML side
 owns the bar glyph, the popup reader, the news list and an optional wallpaper
 dashboard. They speak NDJSON over a Unix socket that is created mode `0600`;
 there is no TCP listener. Everything is local and keyless.
@@ -23,7 +25,9 @@ there is no TCP listener. Everything is local and keyless.
 | `src/dispatch.rs` | ~350 | the whole backend API in one match |
 | `src/scheduler.rs` | 163 | SM-2, pure and easy to test |
 | `src/store/` | ~1400 | schema, cards, recall, corpus, feeds, reminder |
-| `src/deck.rs` | ~260 | `--import` parsing: JSON, CSV/TSV, HTML flattening |
+| `src/deck.rs` | ~260 | `--import` parsing: JSON, CSV/TSV/Markdown, HTML flattening |
+| `src/generate.rs` | ~380 | model prompt, response parsing, field validation |
+| `src/store/inbox.rs` | ~150 | pending cards, approve, discard, daily cap |
 | `src/news.rs` | 338 | sources, conditional GET, throttles |
 | `Service.qml` | ~450 | socket lifecycle, reconnect, settings push |
 | `Panel.qml` | ~390 | reader state machine, tabs, keys |
@@ -59,6 +63,12 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
    headlines can never spend your `newPerDay` budget.
 10. **Imported cards are new material.** They are inserted with `reps = 0`, enter
     the normal new-card queue, and are deduplicated by the hash of the prompt.
+11. **Pending cards are invisible.** Generated cards have `pending = 1` and no
+    schedule; every scheduler query filters `pending = 0`. Approval is the only
+    path into the queue.
+12. **Model output is untrusted.** Every generated field is cleaned, bounded and
+    validated before it becomes a `Lesson`, rendered as plain text, and stored
+    without a schedule.
 
 ## Risk areas, highest first
 
@@ -74,12 +84,14 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 | Reminder | `src/store/reminder.rs`, `Service.qml`: local-day boundary, no duplicate on restart |
 | Import parsing | `src/deck.rs`: quote handling, HTML stripping, Markdown blocks, empty rows, dedupe by prompt |
 | Origin isolation | `src/store/corpus.rs`, `src/store/cards.rs`: reload scope, new-card queries |
+| Generation | `src/generate.rs`: response extraction, field validation, dedupe; key never logged |
+| Inbox | `src/store/inbox.rs`: approve creates the schedule, discard is permanent, daily cap |
 
 ## Run it
 
 ```bash
 ./dev check                 # fmt --check, clippy -D warnings, tests, manifest validate
-./dev test                  # 111 tests
+./dev test                  # 127 tests
 omarchy plugin validate .
 ```
 
@@ -102,6 +114,10 @@ opens the popup; `Tab` switches to news.
   not been clicked).
 - The recall reader (no options, `Enter` reveals, `ANSWER` block) was checked by
   hand in the running shell.
+- The inbox tab, its pending badge and the generate → approve flow were verified
+  over the protocol with a mock OpenAI-compatible endpoint. A clean screenshot of
+  a populated inbox was not captured: the panel in this session kept losing
+  keyboard focus and closing before the tab could be driven.
 - Visual output after a theme change.
 
 ## Known limitations
@@ -116,6 +132,10 @@ opens the popup; `Tab` switches to news.
   `---` inside a card would split early; none of the upstream cards do.
 - Imported cards are personal-use only where the upstream deck says so; the
   repository ships the fetcher, not the content.
+- Generation is on demand only (`g`), not scheduled. There is no automatic
+  background generation; that was a deliberate cost decision.
+- The client speaks the OpenAI chat-completions shape. Anthropic and Gemini
+  native APIs are not implemented; use an OpenAI-compatible gateway.
 - One fixed schedule and no settings for the news window (7 days) or retention
   (30 days); they are constants with tests.
 - `newPerDay` can be raised to 50 but the corpus is smaller than that.

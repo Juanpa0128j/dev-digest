@@ -3,18 +3,19 @@
 [![CI](https://github.com/Juanpa0128j/dev-digest/actions/workflows/ci.yml/badge.svg)](https://github.com/Juanpa0128j/dev-digest/actions/workflows/ci.yml)
 
 A quiet Omarchy shell plugin that teaches one short software lesson at a time and
-keeps a small, curated stream of developer news nearby. No accounts, no API keys,
-no LLM. The lessons are plain files in this repository; the news is fetched from
-eleven public feeds.
+keeps a small, curated stream of developer news nearby. No accounts, and no keys
+or model calls unless you enable the optional generator. The authored lessons are
+plain files in this repository; the news is fetched from eleven public feeds.
 
 | Lesson reader | News |
 |---|---|
 | ![Lesson reader](docs/images/reader.png) | ![News tab](docs/images/news.png) |
 
 - **Bar widget** — glyph, due badge, tooltip with due + unread.
-- **Popup** — a two-tab reader: `LESSONS` and `NEWS`, keyboard driven.
-- **Dynamic cards** — opening a headline schedules a recall card for tomorrow, and
-  `devdigest-core --import` loads a CSV/TSV/JSON deck.
+- **Popup** — a three-tab reader: `LESSONS`, `NEWS` and `INBOX`, keyboard driven.
+- **Dynamic cards** — opening a headline schedules a recall card for tomorrow,
+  `devdigest-core --import` loads a deck, and the optional generator writes new
+  cards into the inbox for approval.
 - **Desktop dashboard** — three ambient tiles on the wallpaper, off by default.
 - **Daily reminder** — opt-in notification, at most once per local day.
 
@@ -61,14 +62,17 @@ remove your review history too.
 Click the head glyph on the bar. The popup remembers which tab you left it on
 for the session.
 
-| Key | Lessons | News |
-|---|---|---|
-| `j` / `k`, arrows | move the choice | move the selection |
-| `Enter` | pick, then reveal / next | open the headline in the browser |
-| `1`–`4` | pick an option, then grade | — |
-| `Tab` | switch to news | switch to lessons |
-| `r` | reload the card | force a feed refresh |
-| `Esc` | close | close |
+| Key | Lessons | News | Inbox |
+|---|---|---|---|
+| `j` / `k`, arrows | move the choice | move the selection | previous / next card |
+| `Enter` | pick, then reveal / next | open the headline | approve the card |
+| `1`–`4` | pick an option, then grade | — | — |
+| `a` | — | — | approve |
+| `x` | — | — | discard |
+| `g` | — | — | generate |
+| `Tab` | cycle tabs | cycle tabs | cycle tabs |
+| `r` | reload the card | force a feed refresh | reload the inbox |
+| `Esc` | close | close | close |
 
 The grade keys are **1 Again, 2 Hard, 3 Good, 4 Easy**. Picking an answer is
 rehearsal; the grade is what the scheduler records.
@@ -86,10 +90,11 @@ popup.
 | **Authored** | files in `corpus/` | normal new-card allowance |
 | **Feed pill** | open a headline in `NEWS` (Enter or click) | due the next day, never counts against `newPerDay` |
 | **Imported deck** | `devdigest-core --import <file>` | normal new-card allowance |
+| **Generated** | `g` in `INBOX`, when a key is configured | pending until you approve, then the new-card allowance |
 
 Feed pills and imported decks are **recall cards**: a prompt, no options, and an
-answer revealed on `Enter`. Everything after that is the same SM-2 path as an
-authored card.
+answer revealed on `Enter`. Generated cards are full multiple-choice lessons with
+a short body, and are invisible to the scheduler until approved.
 
 Opening a headline is the signal: the popup opening the news tab does not create
 cards, so skimming the list costs nothing. If an item has no summary in the feed,
@@ -133,6 +138,38 @@ this repository. The Rust deck is MIT. The C deck upstream has no license file,
 so treat it as personal use. See [`docs/SOURCES.md`](docs/SOURCES.md) for the
 rest of the sources considered and why there is no single feed.
 
+#### Generating cards
+
+Optional, and off until you add a key. The generator asks an OpenAI-compatible
+chat endpoint for cards, validates every field, and puts the result in the
+**INBOX** tab as pending. Nothing enters the schedule until you approve it.
+
+Create `~/.config/omarchy/devdigest/generator.json` with mode `0600`:
+
+```json
+{
+  "base_url": "https://api.openai.com/v1",
+  "model": "gpt-4.1-mini",
+  "api_key": "sk-...",
+  "topics": ["rust", "c", "cpp", "agents", "swe", "architecture"],
+  "per_day": 6
+}
+```
+
+Any OpenAI-compatible endpoint works: OpenRouter
+(`https://openrouter.ai/api/v1`), Groq, or a local server. Environment variables
+override the file: `DEVDIGEST_LLM_API_KEY`, `DEVDIGEST_LLM_BASE_URL`,
+`DEVDIGEST_LLM_MODEL`.
+
+Then open `INBOX` and press `g`. The daemon generates in the background and the
+tab refreshes when the cards arrive. `per_day` caps how many cards may be
+generated per local day. The key is read when the daemon starts, so create the
+file before it launches (or let it idle-exit and reopen the popup).
+
+In the inbox, `Enter` or `a` approves the selected card into the new-card queue,
+`x` discards it for good, and `j` / `k` move. Without a key the generator is
+simply off; everything else keeps working.
+
 ### Settings
 
 Set per bar widget in Omarchy's settings:
@@ -163,6 +200,7 @@ marks news seen.
 |---|---|
 | `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering); the authored spine. Imported decks live in SQLite, not here. |
 | `~/.local/state/omarchy/devdigest/state.db` | SQLite: cards, schedules, reviews, news, feed cache |
+| `~/.config/omarchy/devdigest/generator.json` | optional model endpoint and key, mode 0600 |
 | `~/.local/bin/devdigest-core` | the daemon binary |
 | `$XDG_RUNTIME_DIR/devdigest.sock` | NDJSON socket, mode 0600 |
 

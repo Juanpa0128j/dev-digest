@@ -65,4 +65,16 @@ ALTER TABLE cards ADD COLUMN origin TEXT NOT NULL DEFAULT 'authored';
 CREATE INDEX cards_origin ON cards(origin);
 ";
 
-pub(super) const MIGRATIONS: [(i64, &str); 3] = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)];
+// Generated cards land `pending = 1`: stored and reviewable in the inbox, but
+// invisible to every scheduler query until approved.
+const SCHEMA_V4: &str = "
+ALTER TABLE cards ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX cards_pending ON cards(pending) WHERE pending = 1;
+";
+
+pub(super) const MIGRATIONS: [(i64, &str); 4] = [
+    (1, SCHEMA_V1),
+    (2, SCHEMA_V2),
+    (3, SCHEMA_V3),
+    (4, SCHEMA_V4),
+];

@@ -31,6 +31,9 @@ Item {
   property bool connected: false
   property int due: 0
   property int unread: 0
+  property int inboxPending: 0
+  property bool generatorReady: false
+  property string generatorError: ""
   property int staleSec: 0
   // Learning progress snapshot, used by the desktop dashboard.
   property int reviews7d: 0
@@ -142,6 +145,9 @@ Item {
       root.staleSec = Math.max(0, parseInt(result.stale_sec, 10) || 0)
       root.reviews7d = Math.max(0, parseInt(result.reviews_7d, 10) || 0)
       root.streakDays = Math.max(0, parseInt(result.streak_days, 10) || 0)
+      root.inboxPending = Math.max(0, parseInt(result.pending, 10) || 0)
+      root.generatorReady = result.generator_ready === true
+      root.generatorError = String(result.generator_error || "")
     } else if (method === "feed.list" && !hasListener) {
       root.applyNewsResult(result, false)
     } else if (method === "feed.refresh" && !hasListener) {
@@ -252,6 +258,57 @@ Item {
   function touchItem(itemId) {
     if (!root.connected || !itemId) return
     root.request("feed.touch", { item_id: String(itemId) })
+  }
+
+  function generate() {
+    if (!root.connected || !root.generatorReady) return
+    root.generatorError = ""
+    root.request("generate.run", {}, function(reply) {
+      if (!reply || reply.ok !== true)
+        root.generatorError = root.replyError(reply, "could not start generation")
+    })
+  }
+
+  function loadInbox(callback) {
+    if (!root.connected) {
+      if (callback) callback(null)
+      return
+    }
+    root.request("inbox.list", { limit: 30 }, function(reply) {
+      if (!reply || reply.ok !== true) {
+        if (callback) callback(null)
+        return
+      }
+      var result = reply.result && typeof reply.result === "object" ? reply.result : ({})
+      root.inboxPending = Math.max(0, parseInt(result.pending, 10) || 0)
+      if (callback) callback(Array.isArray(result.items) ? result.items : [])
+    })
+  }
+
+  function approveCard(cardId, callback) {
+    if (!root.connected) {
+      if (callback) callback(false)
+      return
+    }
+    root.request("inbox.approve", { card_id: String(cardId) }, function(reply) {
+      var ok = !!reply && reply.ok === true
+        && reply.result && reply.result.approved === true
+      if (ok) root.inboxPending = Math.max(0, root.inboxPending - 1)
+      if (callback) callback(ok)
+    })
+  }
+
+  function dismissCard(cardId, callback) {
+    if (!root.connected) {
+      if (callback) callback(false)
+      return
+    }
+    root.request("card.dismiss", { card_id: String(cardId) }, function(reply) {
+      var ok = !!reply && reply.ok === true
+        && reply.result && reply.result.dismissed === true
+      if (ok) root.inboxPending = Math.max(0, root.inboxPending - 1)
+      if (callback) callback(ok)
+    })
   }
 
   function refreshNews() {

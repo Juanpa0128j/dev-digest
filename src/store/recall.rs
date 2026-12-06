@@ -5,7 +5,6 @@
 //! imported deck is new material, so it enters at `new_per_day` like a lesson.
 
 use rusqlite::{OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::corpus::{Lesson, Question, Snippet};
@@ -143,10 +142,4 @@ fn truncate(value: String, max_chars: usize) -> String {
         return value;
     }
     value.chars().take(max_chars).collect()
-}
-
-fn short_hash(value: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value.as_bytes());
-    format!("{:x}", hasher.finalize())[..16].to_string()
 }

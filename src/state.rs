@@ -10,10 +10,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::generate;
 use crate::news::SourceSpec;
 use crate::scheduler::Grade;
 use crate::store::{
-    GradeResult, Item, LoadStats, NextLesson, Reminder, Reveal, SourceCache, Store, StoreError,
+    Card, GradeResult, Item, LoadStats, NextLesson, Reminder, Reveal, SourceCache, Store,
+    StoreError,
 };
 
 pub struct AppState {
@@ -23,17 +25,23 @@ pub struct AppState {
     core_version: &'static str,
     client: reqwest::Client,
     refresh_tx: Option<UnboundedSender<()>>,
+    generate_tx: Option<UnboundedSender<generate::Job>>,
+    generator: Option<generate::Config>,
+    generate_error: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub due: u64,
     pub unread: u64,
+    pub pending: u64,
     pub stale_sec: u64,
     pub reviews_7d: u64,
     pub streak_days: u32,
     pub core_version: &'static str,
     pub uptime_sec: i64,
+    pub generator_ready: bool,
+    pub generator_error: Option<String>,
 }
 
 impl AppState {
@@ -43,6 +51,8 @@ impl AppState {
         corpus_dir: PathBuf,
         client: reqwest::Client,
         refresh_tx: Option<UnboundedSender<()>>,
+        generate_tx: Option<UnboundedSender<generate::Job>>,
+        generator: Option<generate::Config>,
     ) -> Self {
         Self {
             started_at_ms: now_ms(),
@@ -51,6 +61,9 @@ impl AppState {
             core_version,
             client,
             refresh_tx,
+            generate_tx,
+            generator,
+            generate_error: Mutex::new(None),
         }
     }
 
@@ -75,14 +88,22 @@ impl AppState {
         let due = store.due_count(new_per_day, now_ms)?;
         let unread = store.unread_count(now_ms)?;
         let stats = store.review_stats(now_ms)?;
+        let pending = store.pending_count()?;
         Ok(Snapshot {
             due,
             unread,
+            pending,
             stale_sec: 0,
             reviews_7d: stats.reviews_7d,
             streak_days: stats.streak_days,
             core_version: self.core_version,
             uptime_sec: now_ms.saturating_sub(self.started_at_ms) / 1000,
+            generator_ready: self.generator.is_some(),
+            generator_error: self
+                .generate_error
+                .lock()
+                .ok()
+                .and_then(|error| error.clone()),
         })
     }
 
@@ -123,6 +144,105 @@ impl AppState {
             .lock()
             .expect("store lock poisoned")
             .create_feed_pill(item_id, now_ms)
+    }
+
+    pub fn generator_ready(&self) -> bool {
+        self.generator.is_some()
+    }
+
+    /// Queue a generation job. Never waits on the network; the worker does.
+    pub fn request_generate(&self, topics: Option<Vec<String>>, count: Option<u32>) -> bool {
+        let (Some(tx), Some(config)) = (&self.generate_tx, &self.generator) else {
+            return false;
+        };
+        let topics = topics
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(|| config.topics.clone());
+        let count = count.unwrap_or(config.per_day).clamp(1, config.per_day);
+        *self.generate_error.lock().expect("generate lock poisoned") = None;
+        tx.send(generate::Job { topics, count }).is_ok()
+    }
+
+    /// One job: a few cards per topic, stored pending. Topics that fail are
+    /// reported and do not discard the cards the other topics produced.
+    pub async fn run_generation(&self, job: generate::Job) -> Result<generate::Stats, String> {
+        let config = self
+            .generator
+            .as_ref()
+            .ok_or_else(|| "generator is not configured".to_string())?;
+
+        let remaining = {
+            let store = self.store.lock().expect("store lock poisoned");
+            config.per_day.saturating_sub(
+                store
+                    .generated_today(now_ms())
+                    .map_err(|err| err.to_string())?,
+            )
+        };
+        if remaining == 0 {
+            return Ok(generate::Stats::default());
+        }
+
+        let count = job.count.clamp(1, remaining);
+        let topics = job.topics;
+        let total = topics.len().max(1) as u32;
+        let mut lessons = Vec::new();
+        let mut errors = Vec::new();
+        for (index, topic) in topics.iter().enumerate() {
+            let want = count / total + u32::from((index as u32) < count % total);
+            if want == 0 {
+                continue;
+            }
+            match generate::request(&self.client, config, topic, want).await {
+                Ok(mut cards) => {
+                    cards.truncate(want as usize);
+                    lessons.extend(cards);
+                }
+                Err(error) => errors.push(format!("{topic}: {error}")),
+            }
+        }
+
+        let (inserted, pending) = {
+            let mut store = self.store.lock().expect("store lock poisoned");
+            let inserted = store
+                .insert_generated(&lessons, now_ms())
+                .map_err(|err| err.to_string())?;
+            store
+                .record_generated(inserted, now_ms())
+                .map_err(|err| err.to_string())?;
+            let pending = store.pending_count().map_err(|err| err.to_string())?;
+            (inserted, pending)
+        };
+
+        let error = (!errors.is_empty()).then(|| errors.join("; "));
+        if let Some(error) = &error {
+            tracing::warn!(%error, "some generation topics failed");
+        }
+        *self.generate_error.lock().expect("generate lock poisoned") = error;
+        Ok(generate::Stats {
+            requested: count,
+            inserted,
+            pending,
+        })
+    }
+
+    pub fn inbox(&self, limit: u32) -> Result<(Vec<Card>, u64), StoreError> {
+        let store = self.store.lock().expect("store lock poisoned");
+        Ok((store.inbox_cards(limit)?, store.pending_count()?))
+    }
+
+    pub fn approve(&self, card_id: &str) -> Result<bool, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .approve(card_id)
+    }
+
+    pub fn dismiss(&self, card_id: &str) -> Result<bool, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .discard(card_id)
     }
 
     pub fn claim_reminder(
@@ -232,6 +352,8 @@ mod tests {
             PathBuf::from("/nonexistent"),
             reqwest::Client::new(),
             None,
+            None,
+            None,
         )
     }
 
@@ -294,6 +416,8 @@ mod tests {
             PathBuf::from("/nonexistent"),
             reqwest::Client::new(),
             Some(tx),
+            None,
+            None,
         );
         assert!(state.request_refresh());
         assert!(rx.try_recv().is_ok());

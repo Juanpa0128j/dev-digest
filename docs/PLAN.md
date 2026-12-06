@@ -199,6 +199,7 @@ chose.
 | M6 | notifications, install polish, validate, README | packaging, supply chain | done |
 | M7 | recall cards: feed pills, `--import`, schema v3 | schema migration, dedupe, CSV parsing, keeping runtime rows out of reload | done |
 | M8 | Markdown deck import and `./import-decks` | parsing an upstream format, license boundaries, sourcing research | done |
+| M9 | generator, validation and inbox (schema v4) | async worker, untrusted output validation, human approval before scheduling | done |
 
 ## Decisions
 
@@ -209,7 +210,8 @@ chose.
 | Content | curated corpus + feed links, no LLM | no keys, no cost, offline-testable, no hallucinated facts |
 | Dynamic cards | recall kind + `--import`, not generated choices | a wrong generated question teaches a wrong fact; recall + import adds volume without inventing answers |
 | Feed pills | created on link open, due next day | "opened" is the strongest local signal that you read it; clear-on-open stays a separate action |
-| Ready-made content | import public decks, don't scrape or generate them | 600+ real cards now; C++ and freshness still need the generator |
+| Ready-made content | import public decks, don't scrape them | 600+ real cards now; C++ and freshness still need the generator |
+| Generation | hosted OpenAI-compatible endpoint, inbox approval | best quality for C++/architecture; approval keeps a wrong fact out of the schedule |
 | Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
 | v1 scope | learning first, news second | proven pipeline before the second source type |
 | Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |

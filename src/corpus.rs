@@ -14,7 +14,7 @@ pub const MIN_BODY_WORDS: usize = 60;
 
 /// A track is a slug, not a fixed enum: authored lessons and imported decks may
 /// add c, cpp, agents, architecture and anything else.
-fn valid_track(track: &str) -> bool {
+pub(crate) fn valid_track(track: &str) -> bool {
     !track.is_empty()
         && track.len() <= 32
         && track

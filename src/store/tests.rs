@@ -2,6 +2,7 @@
 
 use super::schema::SCHEMA_V1;
 use super::*;
+use crate::corpus::{Lesson, Question, Snippet};
 use crate::news::SourceSpec;
 use crate::scheduler::Grade;
 use std::path::PathBuf;
@@ -251,7 +252,7 @@ fn schema_migrates_to_latest_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let sources: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))
@@ -277,7 +278,7 @@ fn migrates_a_version_one_database_without_losing_cards() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let cards: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
@@ -619,4 +620,82 @@ fn reloading_the_corpus_keeps_runtime_cards() {
         )
         .unwrap();
     assert_eq!(active, 2);
+}
+
+fn generated(prompt: &str) -> Lesson {
+    Lesson {
+        id: format!("gen:{}", prompt.to_lowercase().replace(' ', "-")),
+        track: "rust".to_string(),
+        concept: "Concept".to_string(),
+        source: String::new(),
+        body: "A generated body long enough to look like a real card.".to_string(),
+        snippet: Snippet {
+            lang: String::new(),
+            code: String::new(),
+        },
+        question: Question {
+            kind: "choice".to_string(),
+            prompt: prompt.to_string(),
+            options: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            answer: 1,
+            explain: "Because b is the only correct option.".to_string(),
+        },
+    }
+}
+
+#[test]
+fn generated_cards_wait_for_approval() {
+    let mut store = Store::open_in_memory().unwrap();
+    let card = generated("What is a move?");
+
+    assert_eq!(
+        store
+            .insert_generated(std::slice::from_ref(&card), NOW)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .insert_generated(std::slice::from_ref(&card), NOW)
+            .unwrap(),
+        0
+    );
+    assert_eq!(store.pending_count().unwrap(), 1);
+    assert_eq!(store.due_count(3, NOW).unwrap(), 0);
+    assert!(store.next_card(3, NOW).unwrap().is_none());
+    assert_eq!(store.inbox_cards(10).unwrap().len(), 1);
+
+    assert!(store.approve(&card.id).unwrap());
+    assert!(!store.approve(&card.id).unwrap());
+    assert_eq!(store.pending_count().unwrap(), 0);
+    assert_eq!(store.due_count(3, NOW).unwrap(), 1);
+    assert_eq!(store.next_card(3, NOW).unwrap().unwrap().id, card.id);
+}
+
+#[test]
+fn discarded_generated_cards_do_not_return() {
+    let mut store = Store::open_in_memory().unwrap();
+    let card = generated("What is a borrow?");
+    store
+        .insert_generated(std::slice::from_ref(&card), NOW)
+        .unwrap();
+
+    assert!(store.discard(&card.id).unwrap());
+    assert_eq!(store.pending_count().unwrap(), 0);
+    assert_eq!(
+        store
+            .insert_generated(std::slice::from_ref(&card), NOW)
+            .unwrap(),
+        0
+    );
+    assert!(store.next_card(3, NOW).unwrap().is_none());
+}
+
+#[test]
+fn the_daily_generation_cap_resets_with_the_day() {
+    let mut store = Store::open_in_memory().unwrap();
+    assert_eq!(store.generated_today(NOW).unwrap(), 0);
+    store.record_generated(4, NOW).unwrap();
+    assert_eq!(store.generated_today(NOW).unwrap(), 4);
+    assert_eq!(store.generated_today(NOW + DAY_MS).unwrap(), 0);
 }
