@@ -224,16 +224,18 @@ BarWidget.qml / Panel.qml / Desktop.qml
 - `src/dispatch.rs` is the single method table, shared by the socket server and
   `--stdio` mode.
 - `src/store/` is the persistence layer: `cards.rs` (schedules, SM-2, reviews),
-  `recall.rs` (feed pills and imports), `reminder.rs` (the daily claim),
-  `corpus.rs` (parsing and upserts), `feeds.rs` (sources and items), `schema.rs`,
-  `types.rs`, `tests.rs`.
-- `src/deck.rs` parses `--import` files (JSON, CSV, TSV, HTML flattening).
+  `recall.rs` (feed pills and imports), `inbox.rs` (pending generated cards),
+  `reminder.rs` (the daily claim), `corpus.rs` (parsing and upserts), `feeds.rs`
+  (sources and items), `schema.rs`, `types.rs`, `tests.rs`.
+- `src/deck.rs` parses `--import` files (JSON, CSV, TSV, Markdown).
+- `src/generate.rs` is the optional model client: prompt, response parsing and
+  field validation.
 - `src/news.rs` is the refresher: 11 sources, conditional GET, per-source
   throttles, four fetches in flight, 5 MiB body cap, canonical-URL dedupe.
 
 Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.reveal`,
 `lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `feed.touch`,
-`reminder.claim`.
+`reminder.claim`, `generate.run`, `inbox.list`, `inbox.approve`, `card.dismiss`.
 
 Details live in the docs:
 

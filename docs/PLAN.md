@@ -207,8 +207,8 @@ chose.
 |---|---|---|
 | Transport | long-lived daemon over UDS | live updates, background refresh; more Rust surface to learn |
 | Learning format | micro-lesson + retrieval question | retention needs retrieval; a wallpaper needs brevity |
-| Content | curated corpus + feed links, no LLM | no keys, no cost, offline-testable, no hallucinated facts |
-| Dynamic cards | recall kind + `--import`, not generated choices | a wrong generated question teaches a wrong fact; recall + import adds volume without inventing answers |
+| Content | curated corpus + feed links by default | no keys, no cost, offline-testable; generation is opt-in |
+| Dynamic cards | recall for pills/imports, choice for generated | recall fits self-graded reading; generated cards keep the authored multiple-choice shape and go through the inbox |
 | Feed pills | created on link open, due next day | "opened" is the strongest local signal that you read it; clear-on-open stays a separate action |
 | Ready-made content | import public decks, don't scrape them | 600+ real cards now; C++ and freshness still need the generator |
 | Generation | hosted OpenAI-compatible endpoint, inbox approval | best quality for C++/architecture; approval keeps a wrong fact out of the schedule |
@@ -220,7 +220,7 @@ chose.
 
 ## Non-goals for v1
 
-- LLM summarization or generation
+- automatic background generation (generation is manual, on `g`)
 - multi-machine sync
 - an in-app card editor (imports are supported; editing stays in the file/DB)
 - a web UI
