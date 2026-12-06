@@ -263,12 +263,12 @@ with `exclusiveZone: 0`, and `mask: Region {}` — an empty input region, so no
 click ever lands on it. The tiles are read-only bindings over the service
 snapshot. It is deliberately not a `panel` entry point: a plugin with both
 `bar-widget` and `panel` kinds is owned by the panel loader, which would stop
-`omarchy-shell shell toggle jp.devdigest` from reaching the popup.
+`omarchy-shell shell toggle io.github.juanpa0128j.dev-digest` from reaching the popup.
 
 **Reminder** — opt-in. The service calls `reminder.claim` at startup and every
 15 minutes. The core claims at most one reminder per local day, only when
 something is due, and stores the day in `meta` so a shell restart cannot repeat
-it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`.
+it. The notification's click action is `omarchy-shell shell toggle io.github.juanpa0128j.dev-digest`.
 
 ## Security properties
 

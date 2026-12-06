@@ -47,12 +47,12 @@ daemon is built locally.
 
 ```bash
 omarchy plugin add https://github.com/Juanpa0128j/dev-digest --enable
-cd ~/.config/omarchy/plugins/jp.devdigest
+cd ~/.config/omarchy/plugins/io.github.juanpa0128j.dev-digest
 ./install --restart
 ```
 
 The bar shows "core not built" until `./install` finishes. If you added the
-plugin without `--enable`, run `omarchy plugin enable jp.devdigest right` after
+plugin without `--enable`, run `omarchy plugin enable io.github.juanpa0128j.dev-digest right` after
 the build.
 
 ### From a checkout
@@ -63,7 +63,7 @@ the build.
 
 `./install` builds `devdigest-core` and copies it to `~/.local/bin/`. It never
 downloads a binary. `--enable` links this checkout into
-`~/.config/omarchy/plugins/jp.devdigest`, enables it on the right of the bar, and
+`~/.config/omarchy/plugins/io.github.juanpa0128j.dev-digest`, enables it on the right of the bar, and
 validates the manifest. If the checkout is already the plugin folder (the
 marketplace layout), `--enable` skips the link and just enables the plugin.
 Without `--restart`, restart the shell yourself:
@@ -78,8 +78,8 @@ Installing only the binary is `./install`; only the plugin link is
 ### Update
 
 ```bash
-omarchy plugin update jp.devdigest
-cd ~/.config/omarchy/plugins/jp.devdigest
+omarchy plugin update io.github.juanpa0128j.dev-digest
+cd ~/.config/omarchy/plugins/io.github.juanpa0128j.dev-digest
 ./install --restart
 ```
 
@@ -90,7 +90,7 @@ shows that error.
 ### Uninstall
 
 ```bash
-omarchy plugin remove jp.devdigest     # marketplace or cloned install
+omarchy plugin remove io.github.juanpa0128j.dev-digest     # marketplace or cloned install
 rm ~/.local/bin/devdigest-core
 ```
 

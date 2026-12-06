@@ -14,7 +14,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-plugin_id="jp.devdigest"
+plugin_id="io.github.juanpa0128j.dev-digest"
 plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/$plugin_id"
 bin_dir="${DEVDIGEST_BIN_DIR:-$HOME/.local/bin}"
 bin="$bin_dir/devdigest-core"
@@ -101,7 +101,7 @@ if [ "$link" -eq 1 ]; then
     sleep 0.3
     echo "==> discovered as:"
     if command -v jq >/dev/null 2>&1; then
-      found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "jp.devdigest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
+      found=$(omarchy plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "io.github.juanpa0128j.dev-digest") | "    \(.id)  enabled=\(.enabled)  kinds=\(.kinds | join(","))"')
     else
       found=""
     fi

@@ -6,7 +6,7 @@ version is `docs/ARCHITECTURE.md`; the product plan and decisions are in
 
 ## In one paragraph
 
-An Omarchy shell plugin (`jp.devdigest`) with a QML front end and a Rust daemon.
+An Omarchy shell plugin (`io.github.juanpa0128j.dev-digest`) with a QML front end and a Rust daemon.
 The daemon owns SQLite, a 16-lesson authored corpus, SM-2 scheduling and an
 11-feed news refresher. Cards also arrive at runtime: opening a headline creates
 a recall card for tomorrow, and `--import` loads a CSV/TSV/Markdown deck. An
@@ -58,7 +58,7 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 7. **The bar popup stays summonable.** The desktop surface is loaded by the
    service, not declared as a `panel` kind, because a plugin with both
    `bar-widget` and `panel` kinds is owned by the panel loader and
-   `omarchy-shell shell toggle jp.devdigest` stops reaching the popup.
+   `omarchy-shell shell toggle io.github.juanpa0128j.dev-digest` stops reaching the popup.
 8. **Runtime cards survive a corpus reload.** `load_corpus` deactivates only
    `origin='authored'` and reads the previous set with the same filter, so feed
    pills and imported decks are neither deactivated nor counted as removed.

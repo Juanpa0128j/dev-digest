@@ -39,7 +39,7 @@ Options:
                         [default: $XDG_STATE_HOME/omarchy/devdigest/state.db,
                          or ~/.local/state/omarchy/devdigest/state.db]
   --corpus <dir>        Lesson corpus directory
-                        [default: ~/.config/omarchy/plugins/jp.devdigest/corpus]
+                        [default: ~/.config/omarchy/plugins/io.github.juanpa0128j.dev-digest/corpus]
   --import <file>       Import a .json, .csv, .tsv or .md deck, then exit.
                         Repeat the flag to import several decks at once.
   --stdio               Serve NDJSON on stdin/stdout instead of a socket
@@ -335,7 +335,7 @@ fn default_db_path() -> Result<PathBuf, ArgError> {
 }
 
 fn default_corpus_path() -> Result<PathBuf, ArgError> {
-    Ok(home_dir()?.join(".config/omarchy/plugins/jp.devdigest/corpus"))
+    Ok(home_dir()?.join(".config/omarchy/plugins/io.github.juanpa0128j.dev-digest/corpus"))
 }
 
 fn default_socket_path() -> Result<PathBuf, ArgError> {

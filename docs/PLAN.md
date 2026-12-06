@@ -5,7 +5,7 @@ Status: v1 in progress
 
 ## What it is
 
-An Omarchy shell plugin (`jp.devdigest`) that teaches software engineering, Rust, C/C++,
+An Omarchy shell plugin (`io.github.juanpa0128j.dev-digest`) that teaches software engineering, Rust, C/C++,
 Python and AI in short daily lessons, and surfaces software/security/AI news.
 
 Two halves, deliberately separated:
@@ -25,7 +25,7 @@ So the split is a safety boundary first and a language choice second:
 
 ```
 omarchy-shell
-  └── jp.devdigest (QML)
+  └── io.github.juanpa0128j.dev-digest (QML)
         ├── Service.qml      owns the socket, spawns the core, caches snapshot
         ├── BarWidget.qml    one glyph + due count, opens the panel
         └── Panel.qml        lesson reader / grading / news
@@ -231,7 +231,7 @@ chose.
 | v1 scope | learning first, news second | proven pipeline before the second source type |
 | Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |
 | Desktop surface host | `Loader` in `Service.qml`, not a `panel` kind | a panel kind makes the shell route summon/hide to it and stops reaching the bar popup |
-| Plugin id | `jp.devdigest` | permanent identity; namespace is the user's |
+| Plugin id | `io.github.juanpa0128j.dev-digest` | permanent identity; namespace is the user's |
 
 ## Non-goals for v1
 

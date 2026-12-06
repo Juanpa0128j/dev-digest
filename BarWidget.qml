@@ -6,10 +6,10 @@ import qs.Ui
 // its bar, settings and service, and is what a click lands on.
 BarWidget {
   id: root
-  moduleName: "jp.devdigest"
+  moduleName: "io.github.juanpa0128j.dev-digest"
 
   readonly property var core: bar && bar.shell && typeof bar.shell.serviceFor === "function"
-    ? bar.shell.serviceFor("jp.devdigest") : null
+    ? bar.shell.serviceFor("io.github.juanpa0128j.dev-digest") : null
 
   readonly property bool showDue: setting("showDue", true) !== false
   readonly property bool linked: !!core && core.connected === true

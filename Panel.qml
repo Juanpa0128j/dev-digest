@@ -8,8 +8,8 @@ import qs.Ui
 // The reader state machine lives here; LessonView.qml draws each phase.
 Panel {
   id: root
-  moduleName: "jp.devdigest"
-  ipcTarget: "jp.devdigest"
+  moduleName: "io.github.juanpa0128j.dev-digest"
+  ipcTarget: "io.github.juanpa0128j.dev-digest"
   manageIpc: false
 
   property var anchorItem: null

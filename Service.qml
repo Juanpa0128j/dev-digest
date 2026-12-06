@@ -16,7 +16,7 @@ Item {
   property var pluginRegistry: null
   property var barWidgetRegistry: null
 
-  readonly property string pluginId: "jp.devdigest"
+  readonly property string pluginId: "io.github.juanpa0128j.dev-digest"
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
   readonly property string socketPath: runtimeDir + "/devdigest.sock"
@@ -238,7 +238,7 @@ Item {
       "-u", "low",
       "-t", "10000",
       "Dev Digest", body,
-      "--exec", "omarchy-shell", "shell", "toggle", "jp.devdigest"
+      "--exec", "omarchy-shell", "shell", "toggle", "io.github.juanpa0128j.dev-digest"
     ])
   }
 
