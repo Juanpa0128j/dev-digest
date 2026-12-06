@@ -65,6 +65,58 @@ fn missing_json_is_an_error() {
 }
 
 #[test]
+fn a_decoy_object_in_the_prose_is_skipped() {
+    let content = format!(
+        "Use the shape {{\"concept\":\"...\"}} like this:\n[{}]",
+        valid_card("Which shape is this?")
+    );
+    let cards = parse_cards("rust", &content).unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].question.prompt, "Which shape is this?");
+}
+
+#[test]
+fn one_broken_card_does_not_lose_the_batch() {
+    // A dropped comma after the options array is the common model slip.
+    let broken = valid_card("Is this broken?").replace(r#"],"answer":1"#, r#"] "answer":1"#);
+    let content = format!(
+        "[{}, {}, {}]",
+        valid_card("First good card?"),
+        broken,
+        valid_card("Last good card?")
+    );
+    let cards = parse_cards("rust", &content).unwrap();
+    let prompts: Vec<&str> = cards
+        .iter()
+        .map(|card| card.question.prompt.as_str())
+        .collect();
+    assert_eq!(prompts, vec!["First good card?", "Last good card?"]);
+}
+
+#[test]
+fn brackets_inside_a_body_do_not_end_the_payload() {
+    let card = valid_card("Do brackets matter?").replace(
+        "This is how Rust frees memory without a collector.",
+        "Arrays like [1, 2] and structs like {x: 1} appear here.",
+    );
+    let cards = parse_cards("rust", &format!("[{}]", card)).unwrap();
+    assert_eq!(cards.len(), 1);
+}
+
+#[test]
+fn an_empty_array_is_not_an_error() {
+    assert_eq!(parse_cards("rust", "[]").unwrap().len(), 0);
+}
+
+#[test]
+fn a_broken_reply_names_the_place_it_failed() {
+    let content = format!("[{}]", valid_card("Where did it break?").replace(",", " "));
+    let error = parse_cards("rust", &content).unwrap_err();
+    assert!(error.starts_with("invalid card JSON:"), "{error}");
+    assert!(error.contains(" near \""), "{error}");
+}
+
+#[test]
 fn ids_are_stable_per_topic_and_prompt() {
     let content = format!("[{}]", valid_card("Stable id?"));
     let first = parse_cards("rust", &content).unwrap().remove(0);
@@ -77,10 +129,21 @@ fn ids_are_stable_per_topic_and_prompt() {
 #[test]
 fn content_is_extracted_from_a_chat_response() {
     let body = serde_json::json!({
-        "choices": [{"message": {"content": "[{\"ok\":true}]"}}]
+        "choices": [{"message": {"content": "[{\"ok\":true}]"}, "finish_reason": "stop"}]
     })
     .to_string();
-    assert_eq!(content_of(&body).unwrap(), "[{\"ok\":true}]");
+    let completion = content_of(&body).unwrap();
+    assert_eq!(completion.content, "[{\"ok\":true}]");
+    assert!(!completion.truncated);
+}
+
+#[test]
+fn a_length_stop_is_flagged_as_truncated() {
+    let body = serde_json::json!({
+        "choices": [{"message": {"content": "[{\"concept\":"}, "finish_reason": "length"}]
+    })
+    .to_string();
+    assert!(content_of(&body).unwrap().truncated);
 }
 
 #[test]

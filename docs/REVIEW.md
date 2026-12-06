@@ -112,7 +112,7 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 
 ```bash
 ./dev check                 # fmt --check, clippy -D warnings, tests, manifest validate
-./dev test                  # 144 tests
+./dev test                  # 150 tests
 omarchy plugin validate .
 ```
 

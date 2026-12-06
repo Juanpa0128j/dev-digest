@@ -16,16 +16,24 @@ pub(super) fn opencode_base() -> String {
         .to_string()
 }
 
+/// Model text plus why it stopped. `truncated` means the reply hit the token
+/// limit, which is the usual reason a JSON array ends mid-card.
+pub(super) struct Completion {
+    pub content: String,
+    pub truncated: bool,
+}
+
 pub(super) async fn text(
     client: &reqwest::Client,
     config: &Config,
     topic: &str,
     count: u32,
-) -> Result<String, String> {
+) -> Result<Completion, String> {
     let url = format!("{}/chat/completions", config.base_url);
     let body = serde_json::json!({
         "model": config.model,
         "temperature": 0.4,
+        "max_tokens": max_tokens(count),
         "messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": prompt(topic, count)},
@@ -58,15 +66,25 @@ pub(super) async fn text(
     content_of(&text)
 }
 
-pub(super) fn content_of(body: &str) -> Result<String, String> {
+/// Enough room for one reasoning model pass plus the cards themselves. A card
+/// runs 700-1000 tokens including reasoning, so leave headroom and let the
+/// provider clamp it.
+fn max_tokens(count: u32) -> u32 {
+    (600 + count.saturating_mul(900)).min(8_000)
+}
+
+pub(super) fn content_of(body: &str) -> Result<Completion, String> {
     let parsed: ChatResponse =
         serde_json::from_str(body).map_err(|err| format!("invalid chat response: {err}"))?;
-    parsed
+    let choice = parsed
         .choices
         .into_iter()
         .next()
-        .map(|choice| choice.message.content)
-        .ok_or_else(|| "the model returned no choices".to_string())
+        .ok_or_else(|| "the model returned no choices".to_string())?;
+    Ok(Completion {
+        truncated: choice.finish_reason.as_deref() == Some("length"),
+        content: choice.message.content,
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -77,6 +95,8 @@ struct ChatResponse {
 #[derive(serde::Deserialize)]
 struct Choice {
     message: Message,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

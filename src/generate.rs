@@ -443,14 +443,37 @@ fn sanitize_topics(topics: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// One retry on a malformed reply: chat models occasionally drop a comma or an
+/// escape, and a fresh sample is cheaper than failing the whole job. Transport
+/// errors are not retried.
 pub async fn request(
     client: &reqwest::Client,
     config: &Config,
     topic: &str,
     count: u32,
 ) -> Result<Vec<Lesson>, String> {
-    let text = client::text(client, config, topic, count).await?;
-    parse_cards(topic, &text)
+    let mut error = String::new();
+    for attempt in 0..2 {
+        let completion = client::text(client, config, topic, count).await?;
+        match parse_cards(topic, &completion.content) {
+            Ok(cards) if !cards.is_empty() => return Ok(cards),
+            Ok(_) => {
+                tracing::warn!(topic, attempt, "the reply held no valid cards");
+                error = "the model returned no valid cards".to_string();
+            }
+            Err(reason) => {
+                tracing::warn!(topic, attempt, %reason, "discarding a malformed reply");
+                error = if completion.truncated {
+                    format!(
+                        "{reason}; the model stopped at the token limit, so lower cards per batch"
+                    )
+                } else {
+                    reason
+                };
+            }
+        }
+    }
+    Err(error)
 }
 
 /// The user message. Kept here so both providers send identical instructions.
@@ -504,13 +527,7 @@ struct RawCard {
 }
 
 fn parse_cards(topic: &str, content: &str) -> Result<Vec<Lesson>, String> {
-    let json = extract_json(content)?;
-    let payload: Payload =
-        serde_json::from_str(json).map_err(|err| format!("invalid card JSON: {err}"))?;
-    let raw = match payload {
-        Payload::Wrapped { cards } => cards,
-        Payload::Bare(cards) => cards,
-    };
+    let raw = parse_raw(content)?;
 
     let mut cards = Vec::new();
     let mut seen = HashSet::new();
@@ -527,17 +544,120 @@ fn parse_cards(topic: &str, content: &str) -> Result<Vec<Lesson>, String> {
     Ok(cards)
 }
 
-fn extract_json(content: &str) -> Result<&str, String> {
-    let start = content
-        .find(['{', '['])
-        .ok_or_else(|| "the model returned no JSON".to_string())?;
-    let end = content
-        .rfind(['}', ']'])
-        .ok_or_else(|| "the model returned no JSON".to_string())?;
-    if end <= start {
+/// Tolerant read of model output: prose or fences around the payload, a wrapped
+/// `{"cards":[...]}`, a bare object, and one broken card inside an otherwise
+/// good batch are all things models actually send.
+fn parse_raw(content: &str) -> Result<Vec<RawCard>, String> {
+    let candidates = json_candidates(content, 64);
+    if candidates.is_empty() {
         return Err("the model returned no complete JSON value".to_string());
     }
-    Ok(&content[start..=end])
+
+    let mut empty: Option<Vec<RawCard>> = None;
+    let mut failure: Option<(usize, serde_json::Error, &str)> = None;
+    for json in &candidates {
+        match serde_json::from_str::<Payload>(json) {
+            Ok(Payload::Wrapped { cards }) | Ok(Payload::Bare(cards)) => {
+                if !cards.is_empty() {
+                    return Ok(cards);
+                }
+                empty.get_or_insert(cards);
+            }
+            Err(error) => {
+                let wider = failure.as_ref().is_none_or(|(len, _, _)| json.len() > *len);
+                if wider {
+                    failure = Some((json.len(), error, json));
+                }
+            }
+        }
+    }
+
+    // The array did not parse, but individual cards may have. Keep those and
+    // let the rest of the batch go; one bad comma should not cost the batch.
+    let salvaged: Vec<RawCard> = candidates
+        .iter()
+        .filter_map(|json| serde_json::from_str::<RawCard>(json).ok())
+        .collect();
+    if !salvaged.is_empty() {
+        return Ok(salvaged);
+    }
+    if let Some(cards) = empty {
+        return Ok(cards);
+    }
+
+    let (_, error, json) = failure.expect("candidates are non-empty and none parsed");
+    Err(format!("invalid card JSON: {error}{}", near(json, &error)))
+}
+
+/// Balanced `[...]` / `{...}` slices, in the order they appear. String-aware so
+/// brackets inside a lesson body do not end a candidate early.
+fn json_candidates(content: &str, limit: usize) -> Vec<&str> {
+    let bytes = content.as_bytes();
+    let mut found = Vec::new();
+    for start in 0..bytes.len() {
+        if !matches!(bytes[start], b'[' | b'{') {
+            continue;
+        }
+        if let Some(end) = balanced_end(bytes, start) {
+            found.push(&content[start..=end]);
+            if found.len() == limit {
+                break;
+            }
+        }
+    }
+    found
+}
+
+fn balanced_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut closers: Vec<u8> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match *byte {
+            b'"' => in_string = true,
+            b'[' => closers.push(b']'),
+            b'{' => closers.push(b'}'),
+            b']' | b'}' => {
+                if closers.pop() != Some(*byte) {
+                    return None;
+                }
+                if closers.is_empty() {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A short, single-line excerpt around the parse failure so the error shown in
+/// the panel says something a person can act on.
+fn near(json: &str, error: &serde_json::Error) -> String {
+    let mut start = error.column().saturating_sub(1).min(json.len());
+    while start > 0 && !json.is_char_boundary(start) {
+        start -= 1;
+    }
+    start = start.saturating_sub(50);
+    let mut end = (error.column() + 50).min(json.len());
+    while end < json.len() && !json.is_char_boundary(end) {
+        end += 1;
+    }
+    let excerpt: String = json[start..end]
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    format!(" near \"…{excerpt}…\"")
 }
 
 fn to_lesson(topic: &str, raw: RawCard) -> Result<Lesson, String> {
