@@ -45,7 +45,8 @@ impl Store {
             .query_row(
                 "SELECT c.id FROM cards c
                  JOIN schedule s ON s.card_id = c.id
-                 WHERE c.active = 1 AND s.first_reviewed_at_ms IS NULL
+                 WHERE c.active = 1 AND c.origin <> 'feed'
+                   AND s.first_reviewed_at_ms IS NULL
                  ORDER BY CASE WHEN c.track = ?1 THEN 0 ELSE 1 END, c.id ASC
                  LIMIT 1",
                 // Alternate the track as cards are introduced, so a three-card
@@ -199,7 +200,8 @@ impl Store {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM cards c
              JOIN schedule s ON s.card_id = c.id
-             WHERE c.active = 1 AND s.first_reviewed_at_ms IS NULL",
+             WHERE c.active = 1 AND c.origin <> 'feed'
+               AND s.first_reviewed_at_ms IS NULL",
             [],
             |row| row.get(0),
         )?;
@@ -211,7 +213,8 @@ impl Store {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM cards c
              JOIN schedule s ON s.card_id = c.id
-             WHERE c.active = 1 AND s.first_reviewed_at_ms IS NOT NULL
+             WHERE c.active = 1 AND c.origin <> 'feed'
+               AND s.first_reviewed_at_ms IS NOT NULL
                AND s.first_reviewed_at_ms >= ?1",
             [start],
             |row| row.get(0),

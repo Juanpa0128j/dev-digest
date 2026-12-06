@@ -57,4 +57,12 @@ CREATE INDEX items_published ON items(published_at_ms DESC);
 CREATE INDEX items_unseen ON items(seen_at_ms) WHERE seen_at_ms IS NULL;
 ";
 
-pub(super) const MIGRATIONS: [(i64, &str); 2] = [(1, SCHEMA_V1), (2, SCHEMA_V2)];
+// `origin` separates the authored corpus from cards that arrive at runtime:
+// feed pills (`feed`) and imported decks (`import`). Corpus reload only touches
+// authored rows, and only authored/imported cards consume the new-card budget.
+const SCHEMA_V3: &str = "
+ALTER TABLE cards ADD COLUMN origin TEXT NOT NULL DEFAULT 'authored';
+CREATE INDEX cards_origin ON cards(origin);
+";
+
+pub(super) const MIGRATIONS: [(i64, &str); 3] = [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)];

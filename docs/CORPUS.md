@@ -111,3 +111,16 @@ The standard fix is a client-generated key sent with the request. The server
 records the key and the outcome, and a repeat with the same key returns the
 stored outcome instead of performing the work again.
 ```
+
+## Beyond this folder
+
+`corpus/` is the *authored* spine. Two other origins share the same reader and
+scheduler and are not stored here:
+
+- **Feed pills** — created when a headline is opened in the news tab. The prompt
+  is fixed; the answer is the feed summary.
+- **Imported decks** — `devdigest-core --import deck.csv|deck.json`. See the
+  README for the file shapes.
+
+Both are `question.type: recall`: no options, and the answer is revealed before
+grading. They live only in SQLite, and `corpus.reload` never deactivates them.

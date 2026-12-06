@@ -89,8 +89,8 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // nf-md-book_open_page_variant, already in the Nerd Font the bar uses.
-    text: "\u{f0219}"
+    // nf-md-head_lightbulb (U+F1344), already in the Nerd Font the bar uses.
+    text: "\u{f1344}"
     slotSize: Style.bar.statusSlot
     dimmed: !root.built
     tooltipText: root.tooltip

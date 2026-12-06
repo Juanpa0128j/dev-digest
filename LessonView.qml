@@ -25,6 +25,7 @@ Column {
 
   readonly property var question: card && card.question ? card.question : ({})
   readonly property var options: question.options && Array.isArray(question.options) ? question.options : []
+  readonly property bool isRecall: String(question.type || "choice") === "recall"
   readonly property var snippet: card && card.snippet ? card.snippet : ({})
   readonly property bool hasCard: !!card && card.id !== undefined && card.id !== null && String(card.id) !== ""
   readonly property bool showCard: root.hasCard && (phase === "reading" || phase === "revealed" || phase === "graded")
@@ -46,7 +47,8 @@ Column {
   readonly property string statusMessage: root.phase === "empty" ? "New cards reset at midnight." : root.errorText
 
   readonly property string hint: {
-    if (root.phase === "reading") return "1-4 pick · enter check · esc close"
+    if (root.phase === "reading")
+      return root.isRecall ? "enter reveal · esc close" : "1-4 pick · enter check · esc close";
     if (root.phase === "revealed") return "1 again · 2 hard · 3 good · 4 easy"
     if (root.phase === "graded") return "enter next · esc close"
     if (root.phase === "empty") return "r reload · esc close"
@@ -139,6 +141,7 @@ Column {
     }
 
     Text {
+      visible: root.concept !== ""
       width: parent.width
       textFormat: Text.PlainText
       text: root.concept
@@ -306,7 +309,7 @@ Column {
 
       Text {
         textFormat: Text.PlainText
-        text: "WHY"
+        text: root.isRecall ? "ANSWER" : "WHY"
         color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption

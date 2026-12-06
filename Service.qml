@@ -247,6 +247,13 @@ Item {
     root.newsError = ""
   }
 
+  // A headline was opened. The core records the item and schedules a recall
+  // card for tomorrow; a repeat call is a no-op.
+  function touchItem(itemId) {
+    if (!root.connected || !itemId) return
+    root.request("feed.touch", { item_id: String(itemId) })
+  }
+
   function refreshNews() {
     if (!root.connected) return
     root.newsError = ""

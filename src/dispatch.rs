@@ -31,6 +31,11 @@ struct CardIdParams {
     card_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct ItemIdParams {
+    item_id: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct FeedListParams {
     #[serde(default)]
@@ -175,6 +180,18 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
             }
         }
         "feed.refresh" => Response::ok(request.id, json!({"accepted": state.request_refresh()})),
+        "feed.touch" => {
+            let params: ItemIdParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.touch_item(&params.item_id, now_ms()) {
+                Ok(created) => Response::ok(request.id, json!({"created": created})),
+                Err(err) => store_error(request.id, err),
+            }
+        }
         method => Response::err(
             request.id,
             protocol::UNKNOWN_METHOD,
@@ -247,7 +264,8 @@ mod tests {
         assert_eq!(result["caps"][5], "lesson.grade");
         assert_eq!(result["caps"][7], "feed.list");
         assert_eq!(result["caps"][8], "feed.refresh");
-        assert_eq!(result["caps"][9], "reminder.claim");
+        assert_eq!(result["caps"][9], "feed.touch");
+        assert_eq!(result["caps"][10], "reminder.claim");
     }
 
     #[test]
@@ -346,5 +364,24 @@ mod tests {
     fn reminder_is_not_claimed_with_nothing_due() {
         let response = handle_line(&state(), r#"{"v":1,"id":8,"method":"reminder.claim"}"#);
         assert_eq!(response.result.expect("result")["claimed"], false);
+    }
+
+    #[test]
+    fn feed_touch_of_an_unknown_item_is_not_an_error() {
+        let response = handle_line(
+            &state(),
+            r#"{"v":1,"id":9,"method":"feed.touch","params":{"item_id":"missing"}}"#,
+        );
+        assert_eq!(response.result.expect("result")["created"], false);
+    }
+
+    #[test]
+    fn feed_touch_requires_an_item_id() {
+        let response = handle_line(&state(), r#"{"v":1,"id":10,"method":"feed.touch"}"#);
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::INVALID_PARAMS
+        );
     }
 }

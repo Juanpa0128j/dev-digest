@@ -7,10 +7,12 @@ version is `docs/ARCHITECTURE.md`; the product plan and decisions are in
 ## In one paragraph
 
 An Omarchy shell plugin (`jp.devdigest`) with a QML front end and a Rust daemon.
-The daemon owns SQLite, a 16-lesson corpus, SM-2 scheduling and an 11-feed news
-refresher. The QML side owns the bar glyph, the popup reader, the news list and
-an optional wallpaper dashboard. They speak NDJSON over a Unix socket that is
-created mode `0600`; there is no TCP listener. Everything is local and keyless.
+The daemon owns SQLite, a 16-lesson authored corpus, SM-2 scheduling and an
+11-feed news refresher. Cards also arrive at runtime: opening a headline creates
+a recall card for tomorrow, and `--import` loads a CSV/TSV/JSON deck. The QML side
+owns the bar glyph, the popup reader, the news list and an optional wallpaper
+dashboard. They speak NDJSON over a Unix socket that is created mode `0600`;
+there is no TCP listener. Everything is local and keyless.
 
 ## Where to start
 
@@ -20,7 +22,8 @@ created mode `0600`; there is no TCP listener. Everything is local and keyless.
 | `docs/PLAN.md` | ~205 | decisions, protocol, milestones |
 | `src/dispatch.rs` | ~350 | the whole backend API in one match |
 | `src/scheduler.rs` | 163 | SM-2, pure and easy to test |
-| `src/store/` | ~1200 | schema, cards, corpus, feeds, reminder |
+| `src/store/` | ~1400 | schema, cards, recall, corpus, feeds, reminder |
+| `src/deck.rs` | ~260 | `--import` parsing: JSON, CSV/TSV, HTML flattening |
 | `src/news.rs` | 338 | sources, conditional GET, throttles |
 | `Service.qml` | ~450 | socket lifecycle, reconnect, settings push |
 | `Panel.qml` | ~390 | reader state machine, tabs, keys |
@@ -48,6 +51,14 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
    service, not declared as a `panel` kind, because a plugin with both
    `bar-widget` and `panel` kinds is owned by the panel loader and
    `omarchy-shell shell toggle jp.devdigest` stops reaching the popup.
+8. **Runtime cards survive a corpus reload.** `load_corpus` deactivates only
+   `origin='authored'` and reads the previous set with the same filter, so feed
+   pills and imported decks are neither deactivated nor counted as removed.
+9. **A feed pill is a review, not new material.** It is inserted with `reps = 1`
+   and due tomorrow, and every new-card query excludes `origin='feed'`, so opening
+   headlines can never spend your `newPerDay` budget.
+10. **Imported cards are new material.** They are inserted with `reps = 0`, enter
+    the normal new-card queue, and are deduplicated by the hash of the prompt.
 
 ## Risk areas, highest first
 
@@ -61,12 +72,14 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 | Panel sizing | `Panel.qml`: content lives in a `Component` scope, so `viewHeight` is read via `loadedContent` |
 | Layer shell | `Desktop.qml`: `WlrLayer.Bottom`, empty `Region`, `exclusiveZone: 0`, one window per output |
 | Reminder | `src/store/reminder.rs`, `Service.qml`: local-day boundary, no duplicate on restart |
+| Import parsing | `src/deck.rs`: quote handling, HTML stripping, empty rows, dedupe by prompt |
+| Origin isolation | `src/store/corpus.rs`, `src/store/cards.rs`: reload scope, new-card queries |
 
 ## Run it
 
 ```bash
 ./dev check                 # fmt --check, clippy -D warnings, tests, manifest validate
-./dev test                  # 92 tests
+./dev test                  # 106 tests
 omarchy plugin validate .
 ```
 
@@ -87,11 +100,18 @@ opens the popup; `Tab` switches to news.
 - QML focus and key routing (checked by hand through the reader and news tabs).
 - The notification click action (the argv was verified directly; the toast has
   not been clicked).
+- The recall reader (no options, `Enter` reveals, `ANSWER` block) was checked by
+  hand in the running shell.
 - Visual output after a theme change.
 
 ## Known limitations
 
 - The corpus is 16 lessons: enough to prove the engine, not a curriculum.
+- A feed pill's answer is the feed summary. It is a memory jog, not a graded
+  explanation, and feeds with empty summaries produce no card.
+- Imports dedupe by prompt, so updating an answer under the same prompt is
+  ignored unless the old card is deleted first.
+- `.apkg` (Anki's binary package) is not supported; export to CSV/TSV or JSON.
 - One fixed schedule and no settings for the news window (7 days) or retention
   (30 days); they are constants with tests.
 - `newPerDay` can be raised to 50 but the corpus is smaller than that.

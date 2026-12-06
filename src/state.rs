@@ -117,6 +117,14 @@ impl AppState {
             .reveal(card_id)
     }
 
+    /// A headline was opened: make sure a recall card exists for it.
+    pub fn touch_item(&self, item_id: &str, now_ms: i64) -> Result<bool, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .create_feed_pill(item_id, now_ms)
+    }
+
     pub fn claim_reminder(
         &self,
         new_per_day: u32,

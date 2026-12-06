@@ -13,6 +13,8 @@ eleven public feeds.
 
 - **Bar widget** — glyph, due badge, tooltip with due + unread.
 - **Popup** — a two-tab reader: `LESSONS` and `NEWS`, keyboard driven.
+- **Dynamic cards** — opening a headline schedules a recall card for tomorrow, and
+  `devdigest-core --import` loads a CSV/TSV/JSON deck.
 - **Desktop dashboard** — three ambient tiles on the wallpaper, off by default.
 - **Daily reminder** — opt-in notification, at most once per local day.
 
@@ -56,7 +58,7 @@ remove your review history too.
 
 ## Using it
 
-Click the book glyph on the bar. The popup remembers which tab you left it on
+Click the head glyph on the bar. The popup remembers which tab you left it on
 for the session.
 
 | Key | Lessons | News |
@@ -71,8 +73,49 @@ for the session.
 The grade keys are **1 Again, 2 Hard, 3 Good, 4 Easy**. Picking an answer is
 rehearsal; the grade is what the scheduler records.
 
+Recall cards (below) have no options: `Enter` reveals the answer, then the same
+four grade keys record it.
+
 Right-clicking the bar glyph refreshes lessons and news without opening the
 popup.
+
+### Where cards come from
+
+| Source | How it enters | Schedule |
+|---|---|---|
+| **Authored** | files in `corpus/` | normal new-card allowance |
+| **Feed pill** | open a headline in `NEWS` (Enter or click) | due the next day, never counts against `newPerDay` |
+| **Imported deck** | `devdigest-core --import <file>` | normal new-card allowance |
+
+Feed pills and imported decks are **recall cards**: a prompt, no options, and an
+answer revealed on `Enter`. Everything after that is the same SM-2 path as an
+authored card.
+
+Opening a headline is the signal: the popup opening the news tab does not create
+cards, so skimming the list costs nothing. If an item has no summary in the feed,
+no pill is created.
+
+#### Importing a deck
+
+```bash
+# CSV/TSV: prompt, answer[, source]. An optional header row is skipped.
+devdigest-core --import my-cards.csv
+
+# JSON: an object with a deck name, or a bare array of cards.
+devdigest-core --import my-cards.json
+```
+
+```json
+{"deck": "rust",
+ "cards": [{"prompt": "What does `?` do?",
+            "answer": "Propagates the error to the caller.",
+            "source": "https://doc.rust-lang.org/book/"}]}
+```
+
+HTML from Anki-style exports (`<b>`, `<div>`, `&nbsp;`) is flattened to plain
+text. Cards are deduplicated by prompt, so importing the same file twice is a
+no-op. `imported N cards (M skipped)` is printed and the command exits; it does
+not touch the running daemon or the socket.
 
 ### Settings
 
@@ -102,7 +145,7 @@ marks news seen.
 
 | Path | Contents |
 |---|---|
-| `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering) |
+| `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering); the authored spine |
 | `~/.local/state/omarchy/devdigest/state.db` | SQLite: cards, schedules, reviews, news, feed cache |
 | `~/.local/bin/devdigest-core` | the daemon binary |
 | `$XDG_RUNTIME_DIR/devdigest.sock` | NDJSON socket, mode 0600 |
@@ -127,13 +170,16 @@ BarWidget.qml / Panel.qml / Desktop.qml
 - `src/dispatch.rs` is the single method table, shared by the socket server and
   `--stdio` mode.
 - `src/store/` is the persistence layer: `cards.rs` (schedules, SM-2, reviews),
-  `reminder.rs` (the daily claim), `corpus.rs` (parsing and upserts), `feeds.rs`
-  (sources and items), `schema.rs`, `types.rs`, `tests.rs`.
+  `recall.rs` (feed pills and imports), `reminder.rs` (the daily claim),
+  `corpus.rs` (parsing and upserts), `feeds.rs` (sources and items), `schema.rs`,
+  `types.rs`, `tests.rs`.
+- `src/deck.rs` parses `--import` files (JSON, CSV, TSV, HTML flattening).
 - `src/news.rs` is the refresher: 11 sources, conditional GET, per-source
   throttles, four fetches in flight, 5 MiB body cap, canonical-URL dedupe.
 
 Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.reveal`,
-`lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `reminder.claim`.
+`lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `feed.touch`,
+`reminder.claim`.
 
 Details live in the docs:
 

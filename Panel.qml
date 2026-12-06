@@ -37,6 +37,8 @@ Panel {
   // Phases: loading, reading, revealed, graded, empty, offline.
   property string phase: "loading"
   property var card: null
+  readonly property bool isRecall: card && card.question
+    ? String(card.question.type || "") === "recall" : false
   property int picked: -1
   property var reveal: null
   property var gradeResult: null
@@ -140,7 +142,8 @@ Panel {
   }
 
   function check() {
-    if (root.phase !== "reading" || root.picked < 0 || !root.card) return
+    if (root.phase !== "reading" || !root.card) return
+    if (root.picked < 0 && !root.isRecall) return
     if (!root.service || !root.service.connected) {
       root.offlineNote = "core offline — reconnecting"
       return
@@ -183,13 +186,13 @@ Panel {
   }
 
   function pick(index) {
-    if (root.phase !== "reading") return
+    if (root.phase !== "reading" || root.isRecall) return
     if (index < 0 || index > 3) return
     root.picked = index
   }
 
   function movePick(dx, dy) {
-    if (root.phase !== "reading") return
+    if (root.phase !== "reading" || root.isRecall) return
     if (root.picked < 0) {
       root.picked = 0
       return
@@ -254,7 +257,7 @@ Panel {
           newsView.activate()
           return
         }
-        if (root.phase === "reading" && root.picked >= 0) root.check()
+        if (root.phase === "reading" && (root.picked >= 0 || root.isRecall)) root.check()
         else if (root.phase === "graded" || root.phase === "empty" || root.phase === "offline") root.reload()
       }
       onCloseRequested: root.close()

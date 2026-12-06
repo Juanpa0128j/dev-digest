@@ -55,6 +55,7 @@ connection.
 | `corpus.reload` | — | loaded/added/updated/removed/skipped |
 | `feed.list` | `{limit, mark_seen}` | items + unread before marking |
 | `feed.refresh` | — | `{accepted}` |
+| `feed.touch` | `{item_id}` | `{created}`; schedules a recall card for that item |
 | `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}` |
 
 Errors carry `{code, message}`: `bad_request`, `unsupported_version`,
@@ -67,11 +68,11 @@ scripts use it to exercise the real handlers without the shell.
 ## State and storage
 
 SQLite in `~/.local/state/omarchy/devdigest/state.db`, WAL, migrations keyed by
-`PRAGMA user_version` (currently v2).
+`PRAGMA user_version` (currently v3).
 
 | Table | Purpose |
 |---|---|
-| `cards` | one row per corpus lesson: track, concept, source, content hash, lesson JSON, active |
+| `cards` | one row per card: track, concept, source, content hash, lesson JSON, active, origin |
 | `schedule` | per card: ease, interval, reps, lapses, due, first/last review |
 | `reviews` | append-only history: card, grade, elapsed, timestamp |
 | `sources` | per feed: ETag, Last-Modified, last fetch, last error |
@@ -82,6 +83,34 @@ Corpus loading is idempotent by lesson id and content hash: a changed file
 updates the card, a removed file deactivates it, and neither schedules nor
 reviews are ever deleted. Renaming an id creates a new card; the old one is
 deactivated.
+
+### Card kinds and origins
+
+`cards.origin` records where a row came from, and `lesson_json.question.type`
+records how the reader presents it.
+
+| Origin | Kind | Enters via | Scheduling |
+|---|---|---|---|
+| `authored` | `choice` | `corpus/` on startup | new-card allowance |
+| `import` | `recall` | `--import` | new-card allowance |
+| `feed` | `recall` | `feed.touch` | review due next day |
+
+A `recall` question has an empty `options` array and `answer: 0`; its `explain`
+is the text revealed. The panel skips option selection and reveals the answer on
+`Enter`, then uses the same grade path.
+
+Origin is load-bearing in three places:
+
+1. `corpus.reload` deactivates only `origin='authored'`, so runtime cards survive
+   a reload.
+2. Only `feed` rows are excluded from the new-card allowance, because a pill is a
+   review of something you already read.
+3. A feed pill is inserted with `reps = 1` and `due_at = now + 1 day`, so it
+   appears as a due review rather than competing for `newPerDay`.
+
+Imports are deduplicated by the SHA-256 of the prompt: importing the same file
+twice adds nothing. Feed pills use `feed:<item id>`, so the same headline cannot
+create two cards.
 
 ### Scheduling
 
@@ -135,6 +164,14 @@ flickable.
 Tabs: `LESSONS` and `NEWS` share one card. `Tab` switches. All dynamic text is
 `Text.PlainText`; news links are opened only when they are `https`.
 
+The reader has two card shapes. A `choice` card shows four options and a `WHY`
+block after the pick. A `recall` card shows no options, reveals the answer under
+`ANSWER` on `Enter`, and then offers the same four grades. The panel's `isRecall`
+binding decides whether the reveal needs a selection first.
+
+Opening a headline in `NEWS` calls `feed.touch` before `Qt.openUrlExternally`, so
+the pill is recorded whether the link opens or not.
+
 **Desktop dashboard** — `Service.qml` loads `Desktop.qml` in a `Loader` gated by
 the `desktop` setting. `Desktop.qml` creates one `PanelWindow` per output on
 `WlrLayer.Bottom`, full-screen, `color: "transparent"`, `exclusionMode: Normal`
@@ -161,6 +198,9 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 - External links are limited to `https` before `Qt.openUrlExternally`.
 - No credentials, API keys or LLM calls. The only network traffic is the fixed
   feed list.
+- `--import` reads a local file given on the command line. It opens the same
+  SQLite database as the daemon (WAL allows the concurrent writer), writes cards,
+  and exits without binding a socket.
 
 ## Failure modes
 
@@ -172,6 +212,9 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 | feed 5xx / timeout | error recorded, items kept, retried when due |
 | malformed protocol line | error response, connection stays open |
 | corpus file malformed | skipped with a count, other lessons still load |
+| import file malformed | the command exits non-zero and prints the reason; nothing is written |
+| import contains a duplicate prompt | that card is skipped, the rest are stored |
+| feed item has no summary | no pill is created; the item is still marked seen |
 | SQLite locked | WAL allows the read path to continue; writes retry on next call |
 | panel opened offline | reader shows "core offline" and keeps the last card if any |
 

@@ -86,6 +86,7 @@ unknown params are ignored; a bad line never kills the connection.
 | `corpus.reload` | — | load stats | M2 |
 | `feed.list` | `{limit, mark_seen}` | ranked items + unread before marking | M4 |
 | `feed.refresh` | — | refresh accepted | M4 |
+| `feed.touch` | `{item_id}` | `{created}`; schedules a recall card | M7 |
 | `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}`; one claim per local day | M6 |
 
 Requests are capped at 1 MiB per line (`line_too_long` past that), and a bad
@@ -98,7 +99,7 @@ for migrations.
 
 ```
 cards(id, track, concept, source_url, content_hash, lesson_json,
-      active, updated_at_ms)
+      active, updated_at_ms, origin)          -- origin: authored | import | feed
 schedule(card_id PK, ease, interval_days, reps, lapses,
          due_at_ms, first_reviewed_at_ms, last_reviewed_at_ms)
 reviews(id, card_id, grade, elapsed_ms, reviewed_at_ms,
@@ -142,6 +143,17 @@ Reader flow: one card at a time. Pick an option, reveal the answer and explanati
 (`lesson.reveal`, read-only), then self-grade (`lesson.grade`, the scheduler input).
 The pick is rehearsal; the grade is the signal.
 
+Dynamic cards reuse the same reader and scheduler with a `recall` question:
+
+```json
+{"question": {"type": "recall", "prompt": "What did this cover?", "options": [], "answer": 0,
+              "explain": "the revealed answer"}}
+```
+
+A feed pill is created by `feed.touch` when a headline is opened, due the next
+day and excluded from the new-card allowance. An imported deck is new material
+and enters the normal queue. `corpus.reload` only touches `origin='authored'`.
+
 Why SM-2: ~25 lines, fully unit-testable, and the data to fit FSRS parameters does not
 exist on day one. Upgrading later is a contained change.
 
@@ -182,6 +194,7 @@ chose.
 | M4 | news pipeline: RSS/Atom, ETag cache, ranking | traits, reqwest, rusqlite, integration tests | done |
 | M5 | desktop dashboard on the bottom layer | layer shell, input regions, multi-screen | done |
 | M6 | notifications, install polish, validate, README | packaging, supply chain | done |
+| M7 | recall cards: feed pills, `--import`, schema v3 | schema migration, dedupe, CSV parsing, keeping runtime rows out of reload | done |
 
 ## Decisions
 
@@ -190,6 +203,8 @@ chose.
 | Transport | long-lived daemon over UDS | live updates, background refresh; more Rust surface to learn |
 | Learning format | micro-lesson + retrieval question | retention needs retrieval; a wallpaper needs brevity |
 | Content | curated corpus + feed links, no LLM | no keys, no cost, offline-testable, no hallucinated facts |
+| Dynamic cards | recall kind + `--import`, not generated choices | a wrong generated question teaches a wrong fact; recall + import adds volume without inventing answers |
+| Feed pills | created on link open, due next day | "opened" is the strongest local signal that you read it; clear-on-open stays a separate action |
 | Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
 | v1 scope | learning first, news second | proven pipeline before the second source type |
 | Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |
@@ -200,6 +215,6 @@ chose.
 
 - LLM summarization or generation
 - multi-machine sync
-- user-authored cards
+- an in-app card editor (imports are supported; editing stays in the file/DB)
 - a web UI
 - background refresh while the shell is not running

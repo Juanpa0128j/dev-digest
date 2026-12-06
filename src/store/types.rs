@@ -126,3 +126,21 @@ pub struct ReviewStats {
     pub reviews_7d: u64,
     pub streak_days: u32,
 }
+
+/// Outcome of an import run. `skipped` counts duplicate or rejected cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct ImportStats {
+    pub imported: usize,
+    pub skipped: usize,
+}
+
+/// A recall card before it is stored: a prompt, its answer, and where it came
+/// from. Feed pills and imported decks both use this shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecallDraft {
+    pub prompt: String,
+    pub answer: String,
+    pub source: String,
+    pub track: String,
+    pub concept: String,
+}

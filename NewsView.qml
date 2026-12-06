@@ -47,8 +47,12 @@ Column {
 
   function activate() {
     if (root.selected < 0 || root.selected >= root.items.length) return
-    var url = String(root.items[root.selected].url || "")
+    var item = root.items[root.selected] || ({})
+    var url = String(item.url || "")
     if (url.toLowerCase().indexOf("https://") !== 0) return
+    // Opening a story schedules a recall card for tomorrow.
+    if (item.id && root.service && typeof root.service.touchItem === "function")
+      root.service.touchItem(item.id)
     Qt.openUrlExternally(url)
   }
 

@@ -24,7 +24,8 @@ impl Store {
         let mut previous = HashSet::new();
         let mut existing = std::collections::HashMap::new();
         {
-            let mut stmt = tx.prepare("SELECT id, content_hash, active FROM cards")?;
+            let mut stmt =
+                tx.prepare("SELECT id, content_hash, active FROM cards WHERE origin = 'authored'")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -41,7 +42,7 @@ impl Store {
             }
         }
 
-        tx.execute("UPDATE cards SET active = 0", [])?;
+        tx.execute("UPDATE cards SET active = 0 WHERE origin = 'authored'", [])?;
 
         let mut present = HashSet::new();
         let mut added = 0;

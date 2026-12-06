@@ -222,13 +222,13 @@ fn spec(id: &'static str, every_secs: i64) -> SourceSpec {
 }
 
 #[test]
-fn schema_migrates_to_version_two() {
+fn schema_migrates_to_latest_version() {
     let store = Store::open_in_memory().unwrap();
     let version: i64 = store
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let sources: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))
@@ -254,12 +254,21 @@ fn migrates_a_version_one_database_without_losing_cards() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let cards: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
         .unwrap();
     assert_eq!(cards, 1);
+    let origin: String = store
+        .conn
+        .query_row(
+            "SELECT origin FROM cards WHERE id = 'rust.old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(origin, "authored");
     let items: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
@@ -477,4 +486,114 @@ fn source_error_keeps_the_cache_and_items() {
     assert_eq!(etag.as_deref(), Some("\"etag\""));
     assert_eq!(error.as_deref(), Some("timed out"));
     assert_eq!(store.list_items(10, NOW).unwrap().len(), 1);
+}
+
+fn draft(prompt: &str, answer: &str) -> RecallDraft {
+    RecallDraft {
+        prompt: prompt.to_string(),
+        answer: answer.to_string(),
+        source: String::new(),
+        track: String::new(),
+        concept: String::new(),
+    }
+}
+
+#[test]
+fn a_feed_pill_is_created_once_and_comes_due_tomorrow() {
+    let mut store = Store::open_in_memory().unwrap();
+    let entry = item("hn", 1, NOW);
+    store
+        .ingest("hn", std::slice::from_ref(&entry), None, None, NOW)
+        .unwrap();
+
+    assert!(store.create_feed_pill(&entry.id, NOW).unwrap());
+    assert!(!store.create_feed_pill(&entry.id, NOW).unwrap());
+
+    // Not new material: the allowance is untouched and nothing is due today.
+    assert_eq!(store.due_count(3, NOW).unwrap(), 0);
+    assert!(store.next_card(3, NOW).unwrap().is_none());
+
+    assert_eq!(store.due_count(3, NOW + DAY_MS).unwrap(), 1);
+    let card = store.next_card(3, NOW + DAY_MS).unwrap().unwrap();
+    assert_eq!(card.id, format!("feed:{}", entry.id));
+    assert_eq!(card.question.kind, "recall");
+    assert_eq!(card.concept, entry.title);
+}
+
+#[test]
+fn a_feed_pill_needs_a_summary() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut entry = item("hn", 1, NOW);
+    entry.summary.clear();
+    store
+        .ingest("hn", std::slice::from_ref(&entry), None, None, NOW)
+        .unwrap();
+    assert!(!store.create_feed_pill(&entry.id, NOW).unwrap());
+}
+
+#[test]
+fn import_is_idempotent_and_enters_the_new_queue() {
+    let mut store = Store::open_in_memory().unwrap();
+    let cards = [draft("What is a move?", "A transfer of ownership.")];
+
+    let first = store.import_recall("rust", &cards, NOW).unwrap();
+    assert_eq!(
+        first,
+        ImportStats {
+            imported: 1,
+            skipped: 0
+        }
+    );
+    let again = store.import_recall("rust", &cards, NOW).unwrap();
+    assert_eq!(
+        again,
+        ImportStats {
+            imported: 0,
+            skipped: 1
+        }
+    );
+
+    assert_eq!(store.due_count(3, NOW).unwrap(), 1);
+    let card = store.next_card(3, NOW).unwrap().unwrap();
+    assert_eq!(card.question.kind, "recall");
+    assert_eq!(card.track, "rust");
+    assert_eq!(card.question.prompt, "What is a move?");
+}
+
+#[test]
+fn import_skips_empty_cards() {
+    let mut store = Store::open_in_memory().unwrap();
+    let stats = store
+        .import_recall("deck", &[draft("  ", "answer")], NOW)
+        .unwrap();
+    assert_eq!(stats.imported, 0);
+    assert_eq!(stats.skipped, 1);
+}
+
+#[test]
+fn reloading_the_corpus_keeps_runtime_cards() {
+    let dir = corpus_dir();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+    store
+        .import_recall("deck", &[draft("Q", "A")], NOW)
+        .unwrap();
+    let entry = item("hn", 1, NOW);
+    store
+        .ingest("hn", std::slice::from_ref(&entry), None, None, NOW)
+        .unwrap();
+    store.create_feed_pill(&entry.id, NOW).unwrap();
+
+    let stats = store.load_corpus(dir.path()).unwrap();
+    assert_eq!(stats.removed, 0);
+
+    let active: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM cards WHERE origin <> 'authored' AND active = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(active, 2);
 }

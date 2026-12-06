@@ -1,6 +1,7 @@
 //! devdigest-core — daemon behind the Omarchy dev-digest shell plugin.
 
 mod corpus;
+mod deck;
 mod dispatch;
 mod feeds;
 mod news;
@@ -38,6 +39,7 @@ Options:
                          or ~/.local/state/omarchy/devdigest/state.db]
   --corpus <dir>        Lesson corpus directory
                         [default: ~/.config/omarchy/plugins/jp.devdigest/corpus]
+  --import <file>       Import a .json, .csv or .tsv deck of recall cards, then exit
   --stdio               Serve NDJSON on stdin/stdout instead of a socket
   -h, --help            Print this help
   -V, --version         Print version
@@ -52,6 +54,7 @@ struct Cli {
     idle_exit: u64,
     db: PathBuf,
     corpus: PathBuf,
+    import: Option<PathBuf>,
     stdio: bool,
 }
 
@@ -119,6 +122,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     let mut store = Store::open(&cli.db)
         .with_context(|| format!("cannot open database {}", cli.db.display()))?;
+
+    // Import is a one-shot command: it never binds the socket or loads a corpus.
+    if let Some(path) = &cli.import {
+        let deck = deck::parse(path).map_err(|message| anyhow::anyhow!("{message}"))?;
+        let stats = store
+            .import_recall(&deck.name, &deck.cards, crate::state::now_ms())
+            .with_context(|| format!("cannot import {}", path.display()))?;
+        println!(
+            "imported {} cards ({} skipped)",
+            stats.imported, stats.skipped
+        );
+        return Ok(());
+    }
+
     if cli.corpus.is_dir() {
         let stats = store
             .load_corpus(&cli.corpus)
@@ -195,6 +212,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, ArgError> {
     let mut idle_exit = None;
     let mut db = None;
     let mut corpus = None;
+    let mut import = None;
     let mut stdio = false;
     let mut args = args;
 
@@ -222,6 +240,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, ArgError> {
                 let value = args.next().ok_or(ArgError::MissingValue("--corpus"))?;
                 corpus = Some(PathBuf::from(value));
             }
+            "--import" => {
+                let value = args.next().ok_or(ArgError::MissingValue("--import"))?;
+                import = Some(PathBuf::from(value));
+            }
             "--stdio" => stdio = true,
             "-h" | "--help" => return Ok(Parsed::Help),
             "-V" | "--version" => return Ok(Parsed::Version),
@@ -246,6 +268,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, ArgError> {
             Some(path) => path,
             None => default_corpus_path()?,
         },
+        import,
         stdio,
     }))
 }
