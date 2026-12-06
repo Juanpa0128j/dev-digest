@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "author": "Juan Pablo",
   "license": "MIT",
-  "description": "A quiet daily digest of short developer lessons, drawn from a local core process.",
+  "description": "A quiet daily digest of developer lessons and news, with an inbox for generated cards and generator settings.",
   "kinds": ["service", "bar-widget"],
   "entryPoints": {
     "service": "Service.qml",
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Dev Digest",
-    "description": "Due lessons for today, with a popup that opens the digest.",
+    "description": "Due lessons, news, a generated-card inbox and generator settings.",
     "category": "Education",
     "aliases": ["devdigest", "learn", "study"],
     "allowMultiple": false,

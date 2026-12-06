@@ -2,21 +2,27 @@
 
 [![CI](https://github.com/Juanpa0128j/dev-digest/actions/workflows/ci.yml/badge.svg)](https://github.com/Juanpa0128j/dev-digest/actions/workflows/ci.yml)
 
-A quiet Omarchy shell plugin that teaches one short software lesson at a time and
-keeps a small, curated stream of developer news nearby. No accounts, and no keys
-or model calls unless you enable the optional generator. The authored lessons are
-plain files in this repository; the news is fetched from eleven public feeds.
+A quiet Omarchy shell plugin that teaches one short software lesson at a time,
+keeps a small curated stream of developer news nearby, and holds generated cards
+in an approval inbox until you accept them. Four pages: Lessons, News, Inbox and
+Settings. No accounts, and no keys or model calls unless you enable the optional
+generator. The authored lessons are plain files in this repository; the news is
+fetched from eleven public feeds.
 
-| Lesson reader | News |
-|---|---|
-| ![Lesson reader](docs/images/reader.png) | ![News tab](docs/images/news.png) |
+| Lesson reader | News | Inbox |
+|---|---|---|
+| ![Lesson reader](docs/images/reader.png) | ![News tab](docs/images/news.png) | ![Inbox review](docs/images/inbox.png) |
 
 - **Bar widget** — glyph, due badge, tooltip with due + unread.
-- **Popup** — a four-tab reader: `LESSONS`, `NEWS`, `INBOX` and `SETTINGS`,
-  keyboard driven.
-- **Dynamic cards** — opening a headline schedules a recall card for tomorrow,
-  `devdigest-core --import` loads a deck, and the optional generator writes new
-  cards into the inbox for approval.
+- **`LESSONS`** — the due card. `j`/`k` browse the due/new queue, `h`/`l`
+  move the answer, and `1`–`4` grade.
+- **`NEWS`** — ranked headlines from eleven public feeds. Opening one schedules
+  a recall card for tomorrow.
+- **`INBOX`** — generated cards waiting for review. `g` generates, `a` approves,
+  `x` discards, and `c` cancels queued batches.
+- **`SETTINGS`** — provider, model, topics, cards per batch and a write-only key.
+- **Dynamic cards** — `devdigest-core --import` loads a deck, and the optional
+  generator appends new cards to the inbox.
 - **Desktop dashboard** — three ambient tiles on the wallpaper, off by default.
 - **Daily reminder** — opt-in notification, at most once per local day.
 
@@ -231,8 +237,6 @@ restart. `c` cancels queued batches; the one already running is allowed to
 finish and still lands in the inbox. In the inbox, `Enter` or `a` approves a
 card into the new-card queue, `x` discards it for good, and `j` / `k` move.
 Without a configured key the generator stays off; everything else keeps working.
-
-![Inbox review with a generated card](docs/images/inbox.png)
 
 ### Widget settings
 
