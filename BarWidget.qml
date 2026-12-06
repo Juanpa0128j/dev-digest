@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // One glyph for the digest. The service owns the state; this hands the popup
@@ -102,8 +103,8 @@ BarWidget {
       width: Style.space(5)
       height: width
       radius: width / 2
-      color: Color.accent
-      border.color: Color.bar.background
+      color: Commons.Color.accent
+      border.color: Commons.Color.bar.background
       border.width: 1
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.verticalCenter: parent.verticalCenter
