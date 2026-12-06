@@ -28,6 +28,15 @@ pub struct LoadStats {
     pub skipped: usize,
 }
 
+/// A card already stored, used to keep generation from repeating itself.
+/// Includes pending and discarded cards: a rejected card should not return.
+#[derive(Debug, Clone)]
+pub struct KnownCard {
+    pub track: String,
+    pub concept: String,
+    pub prompt: String,
+}
+
 /// Public card shape. Answer and explain are deliberately absent.
 #[derive(Debug, Clone, Serialize)]
 pub struct Card {

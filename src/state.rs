@@ -312,6 +312,13 @@ impl AppState {
             return Err("no topics were queued".to_string());
         }
         let total = topics.len().max(1) as u32;
+        // Everything already on disk, so the model can be told what not to
+        // repeat and repeats can be dropped after parsing. The newest 2000
+        // cards cover any realistic library.
+        let known = {
+            let store = self.store.lock().expect("store lock poisoned");
+            store.known_cards(2_000).map_err(|err| err.to_string())?
+        };
         let mut lessons = Vec::new();
         let mut errors = Vec::new();
         for (index, topic) in topics.iter().enumerate() {
@@ -319,7 +326,7 @@ impl AppState {
             if want == 0 {
                 continue;
             }
-            match generate::request(&self.client, &config, topic, want).await {
+            match generate::request(&self.client, &config, topic, want, &known).await {
                 Ok(mut cards) => {
                     cards.truncate(want as usize);
                     lessons.extend(cards);

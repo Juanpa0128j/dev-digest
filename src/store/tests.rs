@@ -692,6 +692,22 @@ fn discarded_generated_cards_do_not_return() {
 }
 
 #[test]
+fn known_cards_include_pending_and_discarded_ones() {
+    let mut store = Store::open_in_memory().unwrap();
+    let kept = generated("What is a move?");
+    let dropped = generated("What is a borrow?");
+    store
+        .insert_generated(&[kept.clone(), dropped.clone()], NOW)
+        .unwrap();
+    assert!(store.discard(&dropped.id).unwrap());
+
+    let known = store.known_cards(10).unwrap();
+    let prompts: Vec<&str> = known.iter().map(|card| card.prompt.as_str()).collect();
+    assert!(prompts.contains(&"What is a move?"));
+    assert!(prompts.contains(&"What is a borrow?"));
+}
+
+#[test]
 fn the_daily_generation_cap_resets_with_the_day() {
     let mut store = Store::open_in_memory().unwrap();
     assert_eq!(store.generated_today(NOW).unwrap(), 0);

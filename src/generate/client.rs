@@ -28,6 +28,7 @@ pub(super) async fn text(
     config: &Config,
     topic: &str,
     count: u32,
+    avoid: &[String],
 ) -> Result<Completion, String> {
     let url = chat_url(config)?;
     let body = serde_json::json!({
@@ -36,7 +37,7 @@ pub(super) async fn text(
         "max_tokens": max_tokens(count),
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": prompt(topic, count)},
+            {"role": "user", "content": prompt(topic, count, avoid)},
         ],
     })
     .to_string();

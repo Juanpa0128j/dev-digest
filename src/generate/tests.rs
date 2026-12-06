@@ -1,5 +1,7 @@
 use super::client::{chat_url, content_of, opencode_base};
 use super::*;
+use crate::store::KnownCard;
+use std::collections::HashSet;
 use std::path::Path;
 
 fn config_with_base(base_url: &str) -> Config {
@@ -126,6 +128,62 @@ fn a_broken_reply_names_the_place_it_failed() {
     let error = parse_cards("rust", &content).unwrap_err();
     assert!(error.starts_with("invalid card JSON:"), "{error}");
     assert!(error.contains(" near \""), "{error}");
+}
+
+#[test]
+fn prompt_normalization_ignores_case_and_punctuation() {
+    assert_eq!(
+        normalize_prompt("What does `take()` return?"),
+        normalize_prompt("what does take return")
+    );
+    assert_ne!(
+        normalize_prompt("What does take return?"),
+        normalize_prompt("What does drop do?")
+    );
+    // C, C++ and C# must not collapse into one prompt.
+    assert_ne!(
+        normalize_prompt("What is C?"),
+        normalize_prompt("What is C++?")
+    );
+    assert_ne!(
+        normalize_prompt("What is C++?"),
+        normalize_prompt("What is C#?")
+    );
+}
+
+fn known_card(track: &str, concept: &str, prompt: &str) -> KnownCard {
+    KnownCard {
+        track: track.to_string(),
+        concept: concept.to_string(),
+        prompt: prompt.to_string(),
+    }
+}
+
+#[test]
+fn the_prompt_lists_existing_cards_from_the_same_track() {
+    let known = vec![
+        known_card("rust", "Ownership", "Why does ownership exist?"),
+        known_card("c", "Pointers", "What is a null pointer?"),
+    ];
+    let lines = avoid_lines(&known, "rust");
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("Ownership"));
+    assert!(lines[0].contains("Why does ownership exist?"));
+    assert!(avoid_lines(&known, "cpp").is_empty());
+}
+
+#[test]
+fn repeats_of_known_prompts_are_dropped() {
+    let content = format!(
+        "[{}, {}]",
+        valid_card("What does `take()` return?"),
+        valid_card("What does drop do?")
+    );
+    let cards = parse_cards("rust", &content).unwrap();
+    let seen: HashSet<String> = ["what does take return".to_string()].into_iter().collect();
+    let fresh = fresh_cards(cards, &seen);
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].question.prompt, "What does drop do?");
 }
 
 #[test]

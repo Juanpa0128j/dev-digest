@@ -8,8 +8,36 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::*;
+use crate::corpus::Lesson;
 
 impl Store {
+    /// Prompts of every card on disk, newest first, including pending and
+    /// discarded generated cards. Generation uses this to avoid repeats.
+    pub fn known_cards(&self, limit: u32) -> Result<Vec<KnownCard>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track, concept, lesson_json FROM cards
+             ORDER BY updated_at_ms DESC, id ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut known = Vec::new();
+        for row in rows {
+            let (track, concept, json) = row?;
+            let lesson: Lesson = serde_json::from_str(&json)?;
+            known.push(KnownCard {
+                track,
+                concept,
+                prompt: lesson.question.prompt,
+            });
+        }
+        Ok(known)
+    }
+
     pub fn enqueue_generation(
         &mut self,
         topics: &[String],

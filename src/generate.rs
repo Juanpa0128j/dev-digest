@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use crate::corpus::{Lesson, Question, Snippet, valid_track};
 use crate::state::{AppState, now_ms};
-use crate::store::short_hash;
+use crate::store::{KnownCard, short_hash};
 
 mod client;
 
@@ -457,20 +457,46 @@ fn sanitize_topics(topics: Vec<String>) -> Result<Vec<String>, String> {
 /// One retry on a malformed reply: chat models occasionally drop a comma or an
 /// escape, and a fresh sample is cheaper than failing the whole job. Transport
 /// errors are not retried.
+///
+/// `known` is every card already on disk. Its prompts go into the user message
+/// as "do not repeat these", and cards that still come back as repeats are
+/// dropped. If a reply is nothing but repeats, it is sampled once more.
 pub async fn request(
     client: &reqwest::Client,
     config: &Config,
     topic: &str,
     count: u32,
+    known: &[KnownCard],
 ) -> Result<Vec<Lesson>, String> {
+    let avoid = avoid_lines(known, topic);
+    let seen: HashSet<String> = known
+        .iter()
+        .map(|card| normalize_prompt(&card.prompt))
+        .collect();
+
     let mut error = String::new();
     for attempt in 0..2 {
-        let completion = client::text(client, config, topic, count).await?;
+        let completion = client::text(client, config, topic, count, &avoid).await?;
         match parse_cards(topic, &completion.content) {
-            Ok(cards) if !cards.is_empty() => return Ok(cards),
-            Ok(_) => {
+            Ok(cards) if cards.is_empty() => {
                 tracing::warn!(topic, attempt, "the reply held no valid cards");
                 error = "the model returned no valid cards".to_string();
+            }
+            Ok(cards) => {
+                let total = cards.len();
+                let fresh = fresh_cards(cards, &seen);
+                if !fresh.is_empty() {
+                    if fresh.len() < total {
+                        tracing::info!(
+                            topic,
+                            dropped = total - fresh.len(),
+                            "dropped cards that repeated the library"
+                        );
+                    }
+                    return Ok(fresh);
+                }
+                tracing::warn!(topic, attempt, "the reply only repeated existing cards");
+                error = "the model only repeated cards already in the library".to_string();
             }
             Err(reason) => {
                 tracing::warn!(topic, attempt, %reason, "discarding a malformed reply");
@@ -487,11 +513,74 @@ pub async fn request(
     Err(error)
 }
 
+/// A short "already covered" list for the user message. Same track only, and
+/// capped so the prompt stays cheap.
+fn avoid_lines(known: &[KnownCard], topic: &str) -> Vec<String> {
+    known
+        .iter()
+        .filter(|card| card.track == topic)
+        .take(20)
+        .map(|card| {
+            format!(
+                "- {}: {}",
+                shorten(&card.concept, 50),
+                shorten(&card.prompt, 90)
+            )
+        })
+        .collect()
+}
+
+fn shorten(value: &str, max: usize) -> String {
+    let mut out: String = value.chars().take(max).collect();
+    if value.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// Drop cards whose question is already in the library. Punctuation and case
+/// do not make a card new.
+fn fresh_cards(cards: Vec<Lesson>, seen: &HashSet<String>) -> Vec<Lesson> {
+    cards
+        .into_iter()
+        .filter(|card| !seen.contains(&normalize_prompt(&card.question.prompt)))
+        .collect()
+}
+
+/// Comparison key for prompts: lowercase words, no punctuation, single spaces.
+/// `+` and `#` stay because they separate C from C++ and C#.
+pub(crate) fn normalize_prompt(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || ch == '+' || ch == '#' {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The user message. Kept here so both providers send identical instructions.
-pub(super) fn prompt(topic: &str, count: u32) -> String {
+pub(super) fn prompt(topic: &str, count: u32, avoid: &[String]) -> String {
     let guidance = topic_guidance(topic);
+    let existing = if avoid.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The user already has these cards. Do not repeat them or ask the same thing in \
+             different words; pick something they have not seen:\n{}\n",
+            avoid.join("\n")
+        )
+    };
     format!(
         "Write {count} cards about {topic}.\n\
+         {existing}\
          Return ONLY a JSON array, no prose and no code fences.\n\
          Each element has exactly these keys:\n\
          {{\"concept\":\"...\",\"body\":\"...\",\"prompt\":\"...\",\
