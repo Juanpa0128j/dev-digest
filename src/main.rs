@@ -23,7 +23,7 @@ use anyhow::Context;
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
-use crate::state::AppState;
+use crate::state::{AppState, GeneratorSetup};
 use crate::store::Store;
 
 const USAGE: &str = "\
@@ -151,7 +151,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let generator = match generate::load() {
+    let generator_path = generate::config_path();
+    let generator = match generate::load_from(&generator_path) {
         Ok(config) => config,
         Err(error) => {
             tracing::warn!(%error, "generator configuration ignored");
@@ -198,7 +199,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let (generate_tx, generate_rx): (
         Option<mpsc::UnboundedSender<generate::Job>>,
         Option<mpsc::UnboundedReceiver<generate::Job>>,
-    ) = if cli.stdio || generator.is_none() {
+    ) = if cli.stdio {
         (None, None)
     } else {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -211,8 +212,11 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         cli.corpus,
         client,
         refresh_tx,
-        generate_tx,
-        generator,
+        GeneratorSetup {
+            tx: generate_tx,
+            config: generator,
+            path: generator_path,
+        },
     ));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

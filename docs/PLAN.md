@@ -200,6 +200,7 @@ chose.
 | M7 | recall cards: feed pills, `--import`, schema v3 | schema migration, dedupe, CSV parsing, keeping runtime rows out of reload | done |
 | M8 | Markdown deck import and `./import-decks` | parsing an upstream format, license boundaries, sourcing research | done |
 | M9 | generator, validation and inbox (schema v4) | async worker, untrusted output validation, human approval before scheduling | done |
+| M10 | settings page, live config, remote OpenCode provider | runtime config swap, write-only secrets, two provider transports | done |
 
 ## Decisions
 
@@ -211,7 +212,8 @@ chose.
 | Dynamic cards | recall for pills/imports, choice for generated | recall fits self-graded reading; generated cards keep the authored multiple-choice shape and go through the inbox |
 | Feed pills | created on link open, due next day | "opened" is the strongest local signal that you read it; clear-on-open stays a separate action |
 | Ready-made content | import public decks, don't scrape them | 600+ real cards now; C++ and freshness still need the generator |
-| Generation | hosted OpenAI-compatible endpoint, inbox approval | best quality for C++/architecture; approval keeps a wrong fact out of the schedule |
+| Generation | hosted OpenAI-compatible or OpenCode remote, inbox approval | best quality for C++/architecture; approval keeps a wrong fact out of the schedule |
+| OpenCode transport | direct remote API, not the local client | the local CLI is an extra hop; the remote endpoint is the one the account actually calls |
 | Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
 | v1 scope | learning first, news second | proven pipeline before the second source type |
 | Desktop card | dashboard grid | user's choice; accepted the visual-noise tradeoff |

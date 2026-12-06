@@ -311,6 +311,36 @@ Item {
     })
   }
 
+  function loadSettings(callback) {
+    if (!root.connected) {
+      if (callback) callback(null)
+      return
+    }
+    root.request("settings.get", {}, function(reply) {
+      if (!reply || reply.ok !== true) {
+        if (callback) callback(null)
+        return
+      }
+      if (callback) callback(reply.result && typeof reply.result === "object" ? reply.result : ({}))
+    })
+  }
+
+  function saveSettings(payload, callback) {
+    if (!root.connected) {
+      if (callback) callback(null)
+      return
+    }
+    root.request("settings.set", payload, function(reply) {
+      if (!reply || reply.ok !== true) {
+        if (callback) callback(null)
+        return
+      }
+      var view = reply.result && typeof reply.result === "object" ? reply.result : ({})
+      root.generatorReady = view.has_key === true
+      if (callback) callback(view)
+    })
+  }
+
   function refreshNews() {
     if (!root.connected) return
     root.newsError = ""

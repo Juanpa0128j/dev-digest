@@ -64,6 +64,8 @@ connection.
 | `inbox.list` | `{limit}` | pending cards + pending count |
 | `inbox.approve` | `{card_id}` | `{approved}`; moves a pending card into the queue |
 | `card.dismiss` | `{card_id}` | `{dismissed}`; deactivates a non-authored card |
+| `settings.get` | — | provider, base URL, model, topics, per_day, has_key |
+| `settings.set` | `{provider, model, api_key?, base_url?, topics?, per_day?}` | validated view; writes the file and applies live |
 
 Errors carry `{code, message}`: `bad_request`, `unsupported_version`,
 `unknown_method`, `line_too_long`, `invalid_params`, `no_lessons`,
@@ -163,13 +165,26 @@ timers; the 15-minute tick does not.
 
 ## Generation
 
-Optional and off unless `~/.config/omarchy/devdigest/generator.json` has an
-`api_key` (or `DEVDIGEST_LLM_API_KEY` is set). The file is read at daemon start;
-a malformed file is logged and ignored, and a world-readable file logs a warning.
+Optional. Two providers:
 
-The request is one OpenAI-compatible `POST {base_url}/chat/completions` per
-topic. `generate.run` only enqueues; a worker makes the calls one topic at a time
-and inserts the results as `pending`.
+| Provider | Request |
+|---|---|
+| `openai_compatible` | `POST {base_url}/chat/completions` |
+| `opencode` | `POST https://opencode.ai/inference/go/openai/v1/chat/completions` |
+
+OpenCode mode calls the **remote** API directly; no local `opencode` process is
+involved. It sends the bearer key and a stable `x-opencode-session` header (the
+Go endpoint uses it for routing and prompt caching). The session id is stored in
+the config and derived from the config path when absent, so it survives restarts.
+
+Config lives in `generator.json` (0600) and is held in `AppState` behind a
+`Mutex`. `settings.get` returns a view without the key; `settings.set` validates
+the form, writes the file atomically with mode 0600, and swaps the in-memory
+config, so no restart is needed. The job channel is created even when no provider
+is configured, so enabling one later works immediately.
+
+The request is one chat completion per topic. `generate.run` only enqueues; a
+worker makes the calls one topic at a time and inserts the results as `pending`.
 
 Every field is untrusted and checked before storage: concept ≤120 characters,
 body 15–160 words, prompt 10–160 characters, exactly four distinct options of
@@ -210,6 +225,13 @@ already marked, because the decision is whether to trust the card. `a`/`Enter`
 approves, `x` discards, `g` asks the daemon for a batch. It reloads on connect and
 while a generation is in flight, and shows the pending count in the header.
 
+**Settings** — the fourth tab. Provider buttons switch between OpenCode and an
+arbitrary OpenAI-compatible endpoint; the fields are model, key, topics and the
+daily cap, plus a base URL only for the latter. While a field has focus,
+`PanelKeyCatcher.blocked` forwards every key to it, so typing does not trigger
+`j`/`k`/`g`. Saving writes the file and applies it live; the key field is blank
+on every load because the reply never contains it.
+
 **Desktop dashboard** — `Service.qml` loads `Desktop.qml` in a `Loader` gated by
 the `desktop` setting. `Desktop.qml` creates one `PanelWindow` per output on
 `WlrLayer.Bottom`, full-screen, `color: "transparent"`, `exclusionMode: Normal`
@@ -241,6 +263,10 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
   and exits without binding a socket.
 - The generator key is a file-read secret, mode 0600. Nothing is sent except the
   topic prompt; no card text or review history leaves the machine.
+- `settings.get` never returns the key. `settings.set` accepts it, writes it
+  once, and the reply is the same keyless view. The UI field is always blank.
+- A base URL must be `https`, or `http` only for localhost, so a bearer key is
+  never sent over plain HTTP to a remote host.
 - Model output is treated as untrusted text: it is cleaned, bounded, validated,
   rendered with `Text.PlainText`, and cannot reach the scheduler until approved.
 
@@ -260,6 +286,7 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 | generator not configured | `generate.run` returns `not_configured`; the rest works |
 | provider 4xx/5xx or timeout | that topic's error is recorded; other topics still store |
 | model returns invalid JSON | no cards from that topic; the reason is logged |
+| settings invalid | `settings.set` returns `invalid_params`; the file is untouched |
 | SQLite locked | WAL allows the read path to continue; writes retry on next call |
 | panel opened offline | reader shows "core offline" and keeps the last card if any |
 

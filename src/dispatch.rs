@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::generate;
 use crate::protocol::{self, Response};
 use crate::scheduler::Grade;
 use crate::state::{AppState, now_ms};
@@ -280,6 +281,19 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
                 Err(err) => store_error(request.id, err),
             }
         }
+        "settings.get" => Response::ok(request.id, json!(state.generator_settings())),
+        "settings.set" => {
+            let input: generate::SettingsInput = match decode(&request.params) {
+                Ok(input) => input,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.save_generator_settings(input) {
+                Ok(view) => Response::ok(request.id, json!(view)),
+                Err(message) => Response::err(request.id, protocol::INVALID_PARAMS, message),
+            }
+        }
         method => Response::err(
             request.id,
             protocol::UNKNOWN_METHOD,
@@ -327,6 +341,7 @@ fn store_error(id: Option<i64>, err: StoreError) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::GeneratorSetup;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -337,8 +352,22 @@ mod tests {
             PathBuf::from("/nonexistent"),
             reqwest::Client::new(),
             None,
+            GeneratorSetup::disabled(),
+        ))
+    }
+
+    fn state_with_path(path: PathBuf) -> Arc<AppState> {
+        Arc::new(AppState::new(
+            "0.1.0",
+            crate::store::Store::open_in_memory().expect("in-memory store"),
+            PathBuf::from("/nonexistent"),
+            reqwest::Client::new(),
             None,
-            None,
+            GeneratorSetup {
+                tx: None,
+                config: None,
+                path,
+            },
         ))
     }
 
@@ -360,6 +389,8 @@ mod tests {
         assert_eq!(result["caps"][12], "inbox.list");
         assert_eq!(result["caps"][13], "inbox.approve");
         assert_eq!(result["caps"][14], "card.dismiss");
+        assert_eq!(result["caps"][15], "settings.get");
+        assert_eq!(result["caps"][16], "settings.set");
     }
 
     #[test]
@@ -458,6 +489,41 @@ mod tests {
     fn reminder_is_not_claimed_with_nothing_due() {
         let response = handle_line(&state(), r#"{"v":1,"id":8,"method":"reminder.claim"}"#);
         assert_eq!(response.result.expect("result")["claimed"], false);
+    }
+
+    #[test]
+    fn settings_round_trip_through_the_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_with_path(dir.path().join("generator.json"));
+
+        let get = handle_line(&state, r#"{"v":1,"id":20,"method":"settings.get"}"#);
+        assert_eq!(get.result.expect("view")["provider"], "openai_compatible");
+
+        let response = handle_line(
+            &state,
+            r#"{"v":1,"id":21,"method":"settings.set","params":{"provider":"opencode","model":"deepseek-v4.1-flash","api_key":"test-key","topics":["rust"],"per_day":4}}"#,
+        );
+        let view = response.result.expect("saved view");
+        assert_eq!(view["provider"], "opencode");
+        assert_eq!(view["has_key"], true);
+        assert_eq!(view["per_day"], 4);
+
+        let again = handle_line(&state, r#"{"v":1,"id":22,"method":"settings.get"}"#);
+        assert_eq!(again.result.expect("view")["model"], "deepseek-v4.1-flash");
+        assert!(dir.path().join("generator.json").is_file());
+    }
+
+    #[test]
+    fn settings_reject_an_insecure_base_url() {
+        let response = handle_line(
+            &state(),
+            r#"{"v":1,"id":23,"method":"settings.set","params":{"provider":"openai_compatible","base_url":"http://example.com/v1","model":"m","api_key":"k"}}"#,
+        );
+        assert!(!response.ok);
+        assert_eq!(
+            response.error.expect("error body").code,
+            protocol::INVALID_PARAMS
+        );
     }
 
     #[test]

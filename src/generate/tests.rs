@@ -1,4 +1,6 @@
+use super::client::{content_of, opencode_base};
 use super::*;
+use std::path::Path;
 
 fn valid_card(prompt: &str) -> String {
     format!(
@@ -84,4 +86,156 @@ fn content_is_extracted_from_a_chat_response() {
 #[test]
 fn a_response_without_choices_is_an_error() {
     assert!(content_of(r#"{"choices":[]}"#).is_err());
+}
+
+#[test]
+fn settings_default_to_openai_without_a_key() {
+    let view = view(None);
+    assert_eq!(view.provider, "openai_compatible");
+    assert!(!view.has_key);
+}
+
+#[test]
+fn opencode_needs_a_key_and_a_model() {
+    let no_key = apply(
+        None,
+        SettingsInput {
+            provider: Some("opencode".to_string()),
+            model: Some("deepseek-v4.1-flash".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(no_key.is_err());
+
+    let config = apply(
+        None,
+        SettingsInput {
+            provider: Some("opencode".to_string()),
+            model: Some("deepseek-v4.1-flash".to_string()),
+            api_key: Some("k".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(config.provider, Provider::OpenCode);
+    assert_eq!(config.base_url, opencode_base());
+    assert!(config.session.is_empty());
+}
+
+#[test]
+fn sessions_are_stable_per_path() {
+    let first = session_for(Path::new("/tmp/a"));
+    assert_eq!(first, session_for(Path::new("/tmp/a")));
+    assert_ne!(first, session_for(Path::new("/tmp/b")));
+    assert!(first.starts_with("devdigest-"));
+}
+
+#[test]
+fn openai_requires_a_key_and_https() {
+    let missing = apply(
+        None,
+        SettingsInput {
+            model: Some("m".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(missing.is_err());
+
+    let remote_http = apply(
+        None,
+        SettingsInput {
+            provider: Some("openai_compatible".to_string()),
+            base_url: Some("http://example.com/v1".to_string()),
+            model: Some("m".to_string()),
+            api_key: Some("k".to_string()),
+            ..Default::default()
+        },
+    );
+    assert!(remote_http.is_err());
+
+    let local_http = apply(
+        None,
+        SettingsInput {
+            base_url: Some("http://127.0.0.1:8080/v1".to_string()),
+            model: Some("m".to_string()),
+            api_key: Some("k".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(local_http.provider, Provider::OpenAiCompatible);
+}
+
+#[test]
+fn a_blank_key_keeps_the_current_one() {
+    let current = Config {
+        provider: Provider::OpenAiCompatible,
+        base_url: "https://api.openai.com/v1".to_string(),
+        model: "m".to_string(),
+        api_key: "secret".to_string(),
+        session: String::new(),
+        topics: vec!["rust".to_string()],
+        per_day: 4,
+    };
+    let next = apply(
+        Some(&current),
+        SettingsInput {
+            model: Some("m2".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(next.api_key, "secret");
+    assert_eq!(next.model, "m2");
+}
+
+#[test]
+fn saving_writes_a_private_file_and_reloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("generator.json");
+    let config = Config {
+        provider: Provider::OpenCode,
+        base_url: String::new(),
+        model: "deepseek-v4.1-flash".to_string(),
+        api_key: "k".to_string(),
+        session: "devdigest-test".to_string(),
+        topics: vec!["rust".to_string(), "c".to_string()],
+        per_day: 5,
+    };
+    save_to(&path, &config).unwrap();
+
+    let loaded = load_from(&path).unwrap().unwrap();
+    assert_eq!(loaded.provider, Provider::OpenCode);
+    assert_eq!(loaded.model, config.model);
+    assert_eq!(loaded.topics, config.topics);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+}
+
+#[test]
+fn an_opencode_file_needs_a_key_to_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("generator.json");
+    std::fs::write(
+        &path,
+        r#"{"provider":"opencode","model":"deepseek-v4.1-flash","topics":["rust"]}"#,
+    )
+    .unwrap();
+    assert!(load_from(&path).unwrap().is_none());
+
+    std::fs::write(
+        &path,
+        r#"{"provider":"opencode","model":"deepseek-v4.1-flash","api_key":"k","topics":["rust"]}"#,
+    )
+    .unwrap();
+    let loaded = load_from(&path).unwrap().unwrap();
+    assert_eq!(loaded.provider, Provider::OpenCode);
+    assert!(loaded.session.starts_with("devdigest-"));
 }

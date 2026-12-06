@@ -76,7 +76,7 @@ Panel {
   }
 
   function setTab(name) {
-    if (name !== "lessons" && name !== "news" && name !== "inbox") return
+    if (name !== "lessons" && name !== "news" && name !== "inbox" && name !== "settings") return
     if (root.tab === name) return
     root.tab = name
     // Opening the news tab with nothing cached pulls the list without
@@ -247,7 +247,10 @@ Panel {
       // Read by the panel root, which cannot see this component's ids.
       property real viewHeight: root.tab === "news"
         ? newsView.implicitHeight
-        : root.tab === "inbox" ? inboxView.implicitHeight : lessonView.implicitHeight
+        : root.tab === "inbox" ? inboxView.implicitHeight
+        : root.tab === "settings" ? settingsView.implicitHeight
+        : lessonView.implicitHeight
+      blocked: root.tab === "settings" && settingsView.editing
       anchors.fill: parent
       onMoveRequested: function(dx, dy) {
         if (root.tab === "news") newsView.moveSelection(dy !== 0 ? dy : dx)
@@ -263,19 +266,29 @@ Panel {
           inboxView.approve()
           return
         }
+        if (root.tab === "settings") {
+          settingsView.save()
+          return
+        }
         if (root.phase === "reading" && (root.picked >= 0 || root.isRecall)) root.check()
         else if (root.phase === "graded" || root.phase === "empty" || root.phase === "offline") root.reload()
       }
       onCloseRequested: root.close()
       onTabRequested: function(direction) {
-        var order = ["lessons", "news", "inbox"]
+        var order = ["lessons", "news", "inbox", "settings"]
         var index = order.indexOf(root.tab)
         var step = direction < 0 ? -1 : 1
         var next = order[(index + step + order.length) % order.length]
         root.setTab(next)
         if (next === "inbox") inboxView.load()
+        else if (next === "settings") settingsView.load()
       }
       onTextKey: function(t) {
+        if (root.tab === "settings") {
+          if (t === "r" || t === "R") settingsView.load()
+          else if (t === "s" || t === "S") settingsView.save()
+          return
+        }
         if (root.tab === "inbox") {
           if (t === "a" || t === "A") inboxView.approve()
           else if (t === "x" || t === "X") inboxView.discard()
@@ -304,7 +317,9 @@ Panel {
       Connections {
         target: root
         function onOpenedChanged() {
-          if (root.opened && root.tab === "inbox") inboxView.load()
+          if (!root.opened) return
+          if (root.tab === "inbox") inboxView.load()
+          else if (root.tab === "settings") settingsView.load()
         }
         function onTabChanged() { scroll.contentY = 0 }
       }
@@ -410,6 +425,30 @@ Panel {
               }
             }
           }
+
+          Item {
+            width: settingsLabel.implicitWidth
+            height: settingsLabel.implicitHeight
+
+            Text {
+              id: settingsLabel
+              textFormat: Text.PlainText
+              text: "SETTINGS"
+              color: root.tab === "settings" ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.5)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.letterSpacing: 1
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.setTab("settings")
+                settingsView.load()
+              }
+            }
+          }
         }
 
         Flickable {
@@ -454,6 +493,15 @@ Panel {
           InboxView {
             id: inboxView
             visible: root.tab === "inbox"
+            width: scroll.width
+            service: root.service
+            foreground: root.contentForeground
+            fontFamily: root.contentFontFamily
+          }
+
+          SettingsView {
+            id: settingsView
+            visible: root.tab === "settings"
             width: scroll.width
             service: root.service
             foreground: root.contentForeground

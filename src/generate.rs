@@ -1,15 +1,16 @@
-//! Card generation through an OpenAI-compatible chat endpoint.
+//! Card generation: provider config, prompt, validation.
 //!
-//! The output is untrusted: every field is cleaned, bounded and checked before
-//! it becomes a `Lesson`. Generated cards are stored pending, never scheduled,
-//! until a human approves them in the inbox.
+//! Two providers share one pipeline. `openai_compatible` posts to a chat
+//! completions endpoint; `opencode` asks the local OpenCode server for text via
+//! its CLI. Both produce a string that goes through the same strict validation
+//! before anything becomes a `Lesson`.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 
@@ -17,15 +18,74 @@ use crate::corpus::{Lesson, Question, Snippet, valid_track};
 use crate::state::AppState;
 use crate::store::short_hash;
 
+mod client;
+
 pub const DEFAULT_TOPICS: [&str; 6] = ["rust", "c", "cpp", "agents", "swe", "architecture"];
+pub(super) const SYSTEM: &str = "You write spaced-repetition cards for a working \
+software engineer. You are precise, use current stable versions, and never invent APIs.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    OpenAiCompatible,
+    OpenCode,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai_compatible",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "openai_compatible" | "openai" => Some(Self::OpenAiCompatible),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub provider: Provider,
     pub base_url: String,
     pub model: String,
     pub api_key: String,
+    pub session: String,
     pub topics: Vec<String>,
     pub per_day: u32,
+}
+
+/// What the settings page sees. The key is reduced to a boolean.
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsView {
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub topics: Vec<String>,
+    pub per_day: u32,
+    pub has_key: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct SettingsInput {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub topics: Option<Vec<String>>,
+    #[serde(default)]
+    pub per_day: Option<u32>,
+    #[serde(default)]
+    pub clear_key: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -43,98 +103,21 @@ pub struct Stats {
 
 #[derive(Deserialize)]
 struct FileConfig {
+    provider: Option<String>,
     base_url: Option<String>,
     model: Option<String>,
     api_key: Option<String>,
+    session: Option<String>,
     #[serde(default)]
     topics: Vec<String>,
     per_day: Option<u32>,
 }
 
-/// Consume generation jobs one at a time. A failure is logged and the next job
-/// still runs, so one bad topic cannot wedge the queue.
-pub fn spawn(state: Arc<AppState>, mut rx: UnboundedReceiver<Job>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        while let Some(job) = rx.recv().await {
-            match state.run_generation(job).await {
-                Ok(stats) => tracing::info!(
-                    requested = stats.requested,
-                    inserted = stats.inserted,
-                    pending = stats.pending,
-                    "generated cards"
-                ),
-                Err(error) => tracing::warn!(%error, "generation failed"),
-            }
-        }
-    })
-}
-
-/// `None` means no key is configured, which is not an error: the rest of the
-/// plugin must keep working. A malformed file is an error worth reporting.
-pub fn load() -> Result<Option<Config>, String> {
-    let path = config_path();
-    let file = if path.is_file() {
-        warn_if_readable(&path);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
-        serde_json::from_str::<FileConfig>(&text)
-            .map_err(|err| format!("invalid {}: {err}", path.display()))?
-    } else {
-        FileConfig {
-            base_url: None,
-            model: None,
-            api_key: None,
-            topics: Vec::new(),
-            per_day: None,
-        }
-    };
-
-    let api_key = std::env::var("DEVDIGEST_LLM_API_KEY")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or(file.api_key)
-        .unwrap_or_default();
-    if api_key.trim().is_empty() {
-        return Ok(None);
+pub fn config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("DEVDIGEST_GENERATOR_CONFIG").filter(|dir| !dir.is_empty())
+    {
+        return PathBuf::from(path);
     }
-
-    let base_url = std::env::var("DEVDIGEST_LLM_BASE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or(file.base_url)
-        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-    let model = std::env::var("DEVDIGEST_LLM_MODEL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or(file.model)
-        .unwrap_or_else(|| "gpt-4.1-mini".to_string());
-
-    let topics: Vec<String> = if file.topics.is_empty() {
-        DEFAULT_TOPICS
-            .iter()
-            .map(|topic| topic.to_string())
-            .collect()
-    } else {
-        file.topics
-    }
-    .into_iter()
-    .map(|topic| topic.trim().to_lowercase())
-    .filter(|topic| valid_track(topic))
-    .collect();
-    if topics.is_empty() {
-        return Err("generator.json has no valid topics".to_string());
-    }
-
-    Ok(Some(Config {
-        base_url: base_url.trim_end_matches('/').to_string(),
-        model,
-        api_key,
-        topics,
-        per_day: file.per_day.unwrap_or(6).clamp(1, 30),
-    }))
-}
-
-fn config_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
@@ -143,7 +126,228 @@ fn config_path() -> PathBuf {
     base.join("omarchy/devdigest/generator.json")
 }
 
-fn warn_if_readable(path: &std::path::Path) {
+/// `None` means no usable provider: no file, or an OpenAI-compatible file with
+/// no key. That is not an error; the rest of the plugin keeps working.
+pub fn load_from(path: &Path) -> Result<Option<Config>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    warn_if_readable(path);
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+    let file: FileConfig =
+        serde_json::from_str(&text).map_err(|err| format!("invalid {}: {err}", path.display()))?;
+
+    let provider = match file.provider.as_deref() {
+        Some(value) => {
+            Provider::parse(value).ok_or_else(|| format!("unknown provider '{value}'"))?
+        }
+        None => Provider::OpenAiCompatible,
+    };
+
+    let model = std::env::var("DEVDIGEST_LLM_MODEL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or(file.model)
+        .unwrap_or_else(|| "gpt-4.1-mini".to_string());
+    let topics = topics_or_default(file.topics);
+    let per_day = file.per_day.unwrap_or(6).clamp(1, 30);
+
+    match provider {
+        Provider::OpenCode => {
+            if model.trim().is_empty() {
+                return Err("opencode provider needs a model id".to_string());
+            }
+            let api_key = std::env::var("DEVDIGEST_LLM_API_KEY")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .or(file.api_key)
+                .unwrap_or_default();
+            if api_key.trim().is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(Config {
+                provider,
+                base_url: client::opencode_base(),
+                model,
+                api_key,
+                session: file.session.unwrap_or_else(|| session_for(path)),
+                topics,
+                per_day,
+            }))
+        }
+        Provider::OpenAiCompatible => {
+            let api_key = std::env::var("DEVDIGEST_LLM_API_KEY")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .or(file.api_key)
+                .unwrap_or_default();
+            if api_key.trim().is_empty() {
+                return Ok(None);
+            }
+            let base_url = std::env::var("DEVDIGEST_LLM_BASE_URL")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .or(file.base_url)
+                .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+            validate_base_url(&base_url)?;
+            Ok(Some(Config {
+                provider,
+                base_url: base_url.trim_end_matches('/').to_string(),
+                model,
+                api_key,
+                session: String::new(),
+                topics,
+                per_day,
+            }))
+        }
+    }
+}
+
+pub fn view(config: Option<&Config>) -> SettingsView {
+    match config {
+        Some(config) => SettingsView {
+            provider: config.provider.as_str().to_string(),
+            base_url: config.base_url.clone(),
+            model: config.model.clone(),
+            topics: config.topics.clone(),
+            per_day: config.per_day,
+            has_key: !config.api_key.is_empty(),
+        },
+        None => SettingsView {
+            provider: Provider::OpenAiCompatible.as_str().to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-4.1-mini".to_string(),
+            topics: DEFAULT_TOPICS
+                .iter()
+                .map(|topic| topic.to_string())
+                .collect(),
+            per_day: 6,
+            has_key: false,
+        },
+    }
+}
+
+/// Merge a settings form into a config. A blank `api_key` keeps the current
+/// key; `clear_key` is only meaningful for the OpenAI-compatible provider.
+pub fn apply(current: Option<&Config>, input: SettingsInput) -> Result<Config, String> {
+    let provider = match input.provider.as_deref() {
+        Some(value) => {
+            Provider::parse(value).ok_or_else(|| format!("unknown provider '{value}'"))?
+        }
+        None => current
+            .map(|config| config.provider)
+            .unwrap_or(Provider::OpenAiCompatible),
+    };
+    let topics = match input.topics {
+        Some(topics) => sanitize_topics(topics)?,
+        None => current
+            .map(|config| config.topics.clone())
+            .unwrap_or_else(|| {
+                DEFAULT_TOPICS
+                    .iter()
+                    .map(|topic| topic.to_string())
+                    .collect()
+            }),
+    };
+    let per_day = input
+        .per_day
+        .or_else(|| current.map(|config| config.per_day))
+        .unwrap_or(6)
+        .clamp(1, 30);
+    let model = input
+        .model
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| current.map(|config| config.model.clone()))
+        .unwrap_or_else(|| "gpt-4.1-mini".to_string());
+
+    match provider {
+        Provider::OpenCode => {
+            let api_key = resolve_key(current, input.api_key.as_deref(), input.clear_key)?;
+            if model.trim().is_empty() {
+                return Err("a model id is required".to_string());
+            }
+            Ok(Config {
+                provider,
+                base_url: client::opencode_base(),
+                model,
+                api_key,
+                session: current
+                    .map(|config| config.session.clone())
+                    .unwrap_or_default(),
+                topics,
+                per_day,
+            })
+        }
+        Provider::OpenAiCompatible => {
+            let base_url = input
+                .base_url
+                .map(|value| value.trim().trim_end_matches('/').to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| current.map(|config| config.base_url.clone()))
+                .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+            validate_base_url(&base_url)?;
+
+            let api_key = resolve_key(current, input.api_key.as_deref(), input.clear_key)?;
+            Ok(Config {
+                provider,
+                base_url,
+                model,
+                api_key,
+                session: String::new(),
+                topics,
+                per_day,
+            })
+        }
+    }
+}
+
+pub fn save_to(path: &Path, config: &Config) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    let value = match config.provider {
+        Provider::OpenCode => serde_json::json!({
+            "provider": config.provider.as_str(),
+            "model": config.model,
+            "api_key": config.api_key,
+            "session": config.session,
+            "topics": config.topics,
+            "per_day": config.per_day,
+        }),
+        Provider::OpenAiCompatible => serde_json::json!({
+            "provider": config.provider.as_str(),
+            "base_url": config.base_url,
+            "model": config.model,
+            "api_key": config.api_key,
+            "topics": config.topics,
+            "per_day": config.per_day,
+        }),
+    };
+    let text = serde_json::to_string_pretty(&value).map_err(|err| err.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    write_private(&tmp, &text)?;
+    std::fs::rename(&tmp, path).map_err(|err| format!("cannot replace {}: {err}", path.display()))
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))?;
+    file.write_all(text.as_bytes())
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))
+}
+
+fn warn_if_readable(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -158,41 +362,99 @@ fn warn_if_readable(path: &std::path::Path) {
     }
 }
 
-/// One topic, up to `count` cards. Errors carry enough context to log safely;
-/// the key is never included.
+fn resolve_key(
+    current: Option<&Config>,
+    supplied: Option<&str>,
+    clear: bool,
+) -> Result<String, String> {
+    let supplied = supplied
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let key = match supplied {
+        Some(key) => key,
+        None if clear => return Err("an API key is required for this provider".to_string()),
+        None => current
+            .map(|config| config.api_key.clone())
+            .unwrap_or_default(),
+    };
+    if key.is_empty() {
+        return Err("an API key is required for this provider".to_string());
+    }
+    Ok(key)
+}
+
+/// Stable per-install routing id for OpenCode Go.
+pub(crate) fn session_for(path: &Path) -> String {
+    format!("devdigest-{}", short_hash(&path.display().to_string()))
+}
+
+fn validate_base_url(value: &str) -> Result<(), String> {
+    let url = url::Url::parse(value).map_err(|_| "base URL is not a valid URL".to_string())?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
+    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+        return Err("base URL must be https (http only for localhost)".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("base URL must not contain credentials".to_string());
+    }
+    Ok(())
+}
+
+fn topics_or_default(topics: Vec<String>) -> Vec<String> {
+    let topics: Vec<String> = topics
+        .into_iter()
+        .map(|topic| topic.trim().to_lowercase())
+        .filter(|topic| valid_track(topic))
+        .collect();
+    if topics.is_empty() {
+        DEFAULT_TOPICS
+            .iter()
+            .map(|topic| topic.to_string())
+            .collect()
+    } else {
+        topics
+    }
+}
+
+fn sanitize_topics(topics: Vec<String>) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for topic in topics {
+        let topic = topic.trim().to_lowercase();
+        if topic.is_empty() {
+            continue;
+        }
+        if !valid_track(&topic) {
+            return Err(format!("'{topic}' is not a valid topic slug"));
+        }
+        if seen.insert(topic.clone()) {
+            out.push(topic);
+        }
+    }
+    if out.is_empty() {
+        return Err("at least one topic is required".to_string());
+    }
+    if out.len() > 8 {
+        out.truncate(8);
+    }
+    Ok(out)
+}
+
 pub async fn request(
     client: &reqwest::Client,
     config: &Config,
     topic: &str,
     count: u32,
 ) -> Result<Vec<Lesson>, String> {
-    let url = format!("{}/chat/completions", config.base_url);
-    let response = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {}", config.api_key))
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(90))
-        .body(request_body(&config.model, topic, count))
-        .send()
-        .await
-        .map_err(|err| format!("request to {url} failed: {err}"))?;
-
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format!("cannot read the response: {err}"))?;
-    if !status.is_success() {
-        return Err(format!("{status}: {}", truncate(&text, 300)));
-    }
-    parse_cards(topic, &content_of(&text)?)
+    let text = client::text(client, config, topic, count).await?;
+    parse_cards(topic, &text)
 }
 
-fn request_body(model: &str, topic: &str, count: u32) -> String {
-    let system = "You write spaced-repetition cards for a working software engineer. \
-                  You are precise, use current stable versions, and never invent APIs.";
+/// The user message. Kept here so both providers send identical instructions.
+pub(super) fn prompt(topic: &str, count: u32) -> String {
     let guidance = topic_guidance(topic);
-    let user = format!(
+    format!(
         "Write {count} cards about {topic}.\n\
          Return ONLY a JSON array, no prose and no code fences.\n\
          Each element has exactly these keys:\n\
@@ -205,16 +467,7 @@ fn request_body(model: &str, topic: &str, count: u32) -> String {
          - answer: the 0-based index of the correct option.\n\
          - explain: 1 to 3 sentences on why the answer is right.\n\
          - {guidance}"
-    );
-    serde_json::json!({
-        "model": model,
-        "temperature": 0.4,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-    })
-    .to_string()
+    )
 }
 
 fn topic_guidance(topic: &str) -> &'static str {
@@ -229,32 +482,6 @@ fn topic_guidance(topic: &str) -> &'static str {
         "architecture" => "Cover system design, scaling and trade-offs.",
         _ => "Stay within well-established, verifiable facts.",
     }
-}
-
-#[derive(Deserialize)]
-struct ChatResponse {
-    choices: Vec<Choice>,
-}
-
-#[derive(Deserialize)]
-struct Choice {
-    message: Message,
-}
-
-#[derive(Deserialize)]
-struct Message {
-    content: String,
-}
-
-fn content_of(body: &str) -> Result<String, String> {
-    let parsed: ChatResponse =
-        serde_json::from_str(body).map_err(|err| format!("invalid chat response: {err}"))?;
-    parsed
-        .choices
-        .into_iter()
-        .next()
-        .map(|choice| choice.message.content)
-        .ok_or_else(|| "the model returned no choices".to_string())
 }
 
 #[derive(Deserialize)]
@@ -376,8 +603,22 @@ fn clean(value: &str) -> String {
         .replace("**", "")
 }
 
-fn truncate(value: &str, max: usize) -> String {
-    value.chars().take(max).collect()
+/// Consume generation jobs one at a time. A failure is logged and the next job
+/// still runs, so one bad topic cannot wedge the queue.
+pub fn spawn(state: Arc<AppState>, mut rx: UnboundedReceiver<Job>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(job) = rx.recv().await {
+            match state.run_generation(job).await {
+                Ok(stats) => tracing::info!(
+                    requested = stats.requested,
+                    inserted = stats.inserted,
+                    pending = stats.pending,
+                    "generated cards"
+                ),
+                Err(error) => tracing::warn!(%error, "generation failed"),
+            }
+        }
+    })
 }
 
 #[cfg(test)]

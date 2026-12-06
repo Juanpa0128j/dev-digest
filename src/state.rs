@@ -18,6 +18,25 @@ use crate::store::{
     StoreError,
 };
 
+/// Everything the generator needs from startup: the job channel, the loaded
+/// config, and the file the settings page writes.
+pub struct GeneratorSetup {
+    pub tx: Option<UnboundedSender<generate::Job>>,
+    pub config: Option<generate::Config>,
+    pub path: PathBuf,
+}
+
+impl GeneratorSetup {
+    #[cfg(test)]
+    pub fn disabled() -> Self {
+        Self {
+            tx: None,
+            config: None,
+            path: generate::config_path(),
+        }
+    }
+}
+
 pub struct AppState {
     started_at_ms: i64,
     store: Mutex<Store>,
@@ -26,7 +45,8 @@ pub struct AppState {
     client: reqwest::Client,
     refresh_tx: Option<UnboundedSender<()>>,
     generate_tx: Option<UnboundedSender<generate::Job>>,
-    generator: Option<generate::Config>,
+    generator: Mutex<Option<generate::Config>>,
+    generator_path: PathBuf,
     generate_error: Mutex<Option<String>>,
 }
 
@@ -51,8 +71,7 @@ impl AppState {
         corpus_dir: PathBuf,
         client: reqwest::Client,
         refresh_tx: Option<UnboundedSender<()>>,
-        generate_tx: Option<UnboundedSender<generate::Job>>,
-        generator: Option<generate::Config>,
+        generator: GeneratorSetup,
     ) -> Self {
         Self {
             started_at_ms: now_ms(),
@@ -61,8 +80,9 @@ impl AppState {
             core_version,
             client,
             refresh_tx,
-            generate_tx,
-            generator,
+            generate_tx: generator.tx,
+            generator: Mutex::new(generator.config),
+            generator_path: generator.path,
             generate_error: Mutex::new(None),
         }
     }
@@ -98,7 +118,11 @@ impl AppState {
             streak_days: stats.streak_days,
             core_version: self.core_version,
             uptime_sec: now_ms.saturating_sub(self.started_at_ms) / 1000,
-            generator_ready: self.generator.is_some(),
+            generator_ready: self
+                .generator
+                .lock()
+                .map(|config| config.is_some())
+                .unwrap_or(false),
             generator_error: self
                 .generate_error
                 .lock()
@@ -147,12 +171,49 @@ impl AppState {
     }
 
     pub fn generator_ready(&self) -> bool {
-        self.generator.is_some()
+        self.generator
+            .lock()
+            .map(|config| config.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn generator_settings(&self) -> generate::SettingsView {
+        let current = self.generator.lock().ok().and_then(|config| config.clone());
+        generate::view(current.as_ref())
+    }
+
+    /// Validate a settings form, write it as a private file, and apply it
+    /// without restarting the daemon.
+    pub fn save_generator_settings(
+        &self,
+        input: generate::SettingsInput,
+    ) -> Result<generate::SettingsView, String> {
+        let current = self
+            .generator
+            .lock()
+            .map_err(|_| "generator lock poisoned".to_string())?
+            .clone();
+        let mut next = generate::apply(current.as_ref(), input)?;
+        if next.session.is_empty() {
+            next.session = generate::session_for(&self.generator_path);
+        }
+        generate::save_to(&self.generator_path, &next)?;
+        *self
+            .generator
+            .lock()
+            .map_err(|_| "generator lock poisoned".to_string())? = Some(next.clone());
+        if let Ok(mut error) = self.generate_error.lock() {
+            *error = None;
+        }
+        Ok(generate::view(Some(&next)))
     }
 
     /// Queue a generation job. Never waits on the network; the worker does.
     pub fn request_generate(&self, topics: Option<Vec<String>>, count: Option<u32>) -> bool {
-        let (Some(tx), Some(config)) = (&self.generate_tx, &self.generator) else {
+        let Some(tx) = &self.generate_tx else {
+            return false;
+        };
+        let Some(config) = self.generator.lock().ok().and_then(|config| config.clone()) else {
             return false;
         };
         let topics = topics
@@ -168,7 +229,9 @@ impl AppState {
     pub async fn run_generation(&self, job: generate::Job) -> Result<generate::Stats, String> {
         let config = self
             .generator
-            .as_ref()
+            .lock()
+            .map_err(|_| "generator lock poisoned".to_string())?
+            .clone()
             .ok_or_else(|| "generator is not configured".to_string())?;
 
         let remaining = {
@@ -193,7 +256,7 @@ impl AppState {
             if want == 0 {
                 continue;
             }
-            match generate::request(&self.client, config, topic, want).await {
+            match generate::request(&self.client, &config, topic, want).await {
                 Ok(mut cards) => {
                     cards.truncate(want as usize);
                     lessons.extend(cards);
@@ -352,8 +415,7 @@ mod tests {
             PathBuf::from("/nonexistent"),
             reqwest::Client::new(),
             None,
-            None,
-            None,
+            GeneratorSetup::disabled(),
         )
     }
 
@@ -416,8 +478,7 @@ mod tests {
             PathBuf::from("/nonexistent"),
             reqwest::Client::new(),
             Some(tx),
-            None,
-            None,
+            GeneratorSetup::disabled(),
         );
         assert!(state.request_refresh());
         assert!(rx.try_recv().is_ok());

@@ -74,6 +74,9 @@ for the session.
 | `r` | reload the card | force a feed refresh | reload the inbox |
 | `Esc` | close | close | close |
 
+In `SETTINGS`, `Tab` moves between fields, `Enter` saves, `Esc` leaves the
+field, and `r` reloads the saved values.
+
 The grade keys are **1 Again, 2 Hard, 3 Good, 4 Easy**. Picking an answer is
 rehearsal; the grade is what the scheduler records.
 
@@ -140,35 +143,48 @@ rest of the sources considered and why there is no single feed.
 
 #### Generating cards
 
-Optional, and off until you add a key. The generator asks an OpenAI-compatible
-chat endpoint for cards, validates every field, and puts the result in the
-**INBOX** tab as pending. Nothing enters the schedule until you approve it.
+Optional, and off until you configure a provider. Cards land in **INBOX** as
+pending; nothing enters the schedule until you approve it.
 
-Create `~/.config/omarchy/devdigest/generator.json` with mode `0600`:
+Open `SETTINGS` in the popup (the fourth tab) and pick a provider:
+
+| Provider | What it calls | Key |
+|---|---|---|
+| **OpenCode** | `https://opencode.ai/inference/go/openai/v1` (remote) | a personal API key from `opencode.ai/console` |
+| **OpenAI-compatible** | any `{base_url}/chat/completions` | that provider's key |
+
+OpenCode mode does **not** use the local OpenCode client. The daemon calls the
+remote API directly and adds the `x-opencode-session` header the Go endpoint
+asks for. Use the model id (`deepseek-v4.1-flash`), not `opencode-go/...`.
+
+Fill in the model, key, topics (comma separated) and cards per day, then Save.
+The key is write-only: the field always starts blank, a saved key shows as
+"leave blank to keep", and the settings reply never returns it. Saving writes
+`~/.config/omarchy/devdigest/generator.json` with mode `0600` and applies it
+immediately, no restart.
+
+The same file can be written by hand:
 
 ```json
 {
-  "base_url": "https://api.openai.com/v1",
-  "model": "gpt-4.1-mini",
-  "api_key": "sk-...",
+  "provider": "opencode",
+  "model": "deepseek-v4.1-flash",
+  "api_key": "...",
   "topics": ["rust", "c", "cpp", "agents", "swe", "architecture"],
   "per_day": 6
 }
 ```
 
-Any OpenAI-compatible endpoint works: OpenRouter
-(`https://openrouter.ai/api/v1`), Groq, or a local server. Environment variables
-override the file: `DEVDIGEST_LLM_API_KEY`, `DEVDIGEST_LLM_BASE_URL`,
-`DEVDIGEST_LLM_MODEL`.
+Use `"provider": "openai_compatible"` with a `"base_url"` for OpenAI, OpenRouter,
+Groq or a local server. Environment overrides: `DEVDIGEST_LLM_API_KEY`,
+`DEVDIGEST_LLM_BASE_URL`, `DEVDIGEST_LLM_MODEL`, plus
+`DEVDIGEST_GENERATOR_CONFIG` to move the file and `DEVDIGEST_OPENCODE_BASE` for
+an advanced endpoint override.
 
-Then open `INBOX` and press `g`. The daemon generates in the background and the
-tab refreshes when the cards arrive. `per_day` caps how many cards may be
-generated per local day. The key is read when the daemon starts, so create the
-file before it launches (or let it idle-exit and reopen the popup).
-
-In the inbox, `Enter` or `a` approves the selected card into the new-card queue,
-`x` discards it for good, and `j` / `k` move. Without a key the generator is
-simply off; everything else keeps working.
+Then open `INBOX` and press `g`. `per_day` caps how many cards may be generated
+per local day. In the inbox, `Enter` or `a` approves a card into the new-card
+queue, `x` discards it for good, and `j` / `k` move. Without a configured key
+the generator stays off; everything else keeps working.
 
 ### Settings
 

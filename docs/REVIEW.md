@@ -24,13 +24,15 @@ there is no TCP listener. Everything is local and keyless.
 | `docs/PLAN.md` | ~205 | decisions, protocol, milestones |
 | `src/dispatch.rs` | ~350 | the whole backend API in one match |
 | `src/scheduler.rs` | 163 | SM-2, pure and easy to test |
-| `src/store/` | ~1400 | schema, cards, recall, corpus, feeds, reminder |
+| `src/store/` | ~1550 | schema, cards, recall, inbox, corpus, feeds, reminder |
 | `src/deck.rs` | ~260 | `--import` parsing: JSON, CSV/TSV/Markdown, HTML flattening |
-| `src/generate.rs` | ~380 | model prompt, response parsing, field validation |
+| `src/generate.rs` | ~430 | config, providers, prompt, validation, settings merge |
+| `src/generate/client.rs` | ~90 | the two transports |
 | `src/store/inbox.rs` | ~150 | pending cards, approve, discard, daily cap |
 | `src/news.rs` | 338 | sources, conditional GET, throttles |
-| `Service.qml` | ~450 | socket lifecycle, reconnect, settings push |
-| `Panel.qml` | ~390 | reader state machine, tabs, keys |
+| `Service.qml` | ~540 | socket lifecycle, reconnect, settings push |
+| `Panel.qml` | ~520 | reader state machine, four tabs, keys |
+| `SettingsView.qml` | ~290 | provider form and write-only key |
 | `Desktop.qml` | 234 | layer-shell dashboard, empty input mask |
 
 Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
@@ -69,6 +71,12 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 12. **Model output is untrusted.** Every generated field is cleaned, bounded and
     validated before it becomes a `Lesson`, rendered as plain text, and stored
     without a schedule.
+13. **The key is write-only.** `settings.get` returns `has_key`, never the value;
+    `settings.set` writes it once with mode 0600 and the reply is keyless. The
+    form field is blank on every load.
+14. **Secrets stay on https.** An OpenAI-compatible base URL must be `https`,
+    unless the host is localhost. The OpenCode endpoint is fixed to the remote
+    https URL.
 
 ## Risk areas, highest first
 
@@ -86,12 +94,13 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 | Origin isolation | `src/store/corpus.rs`, `src/store/cards.rs`: reload scope, new-card queries |
 | Generation | `src/generate.rs`: response extraction, field validation, dedupe; key never logged |
 | Inbox | `src/store/inbox.rs`: approve creates the schedule, discard is permanent, daily cap |
+| Settings | `src/state.rs`, `src/generate.rs`: live swap, atomic 0600 write, key never echoed |
 
 ## Run it
 
 ```bash
 ./dev check                 # fmt --check, clippy -D warnings, tests, manifest validate
-./dev test                  # 127 tests
+./dev test                  # 136 tests
 omarchy plugin validate .
 ```
 
