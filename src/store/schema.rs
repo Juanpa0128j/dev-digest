@@ -72,9 +72,27 @@ ALTER TABLE cards ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX cards_pending ON cards(pending) WHERE pending = 1;
 ";
 
-pub(super) const MIGRATIONS: [(i64, &str); 4] = [
+// Generation batches live in SQLite, not in the daemon's memory: a shell
+// restart requeues `running` rows and the next worker picks them up.
+const SCHEMA_V5: &str = "
+CREATE TABLE generation_jobs(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topics TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at_ms INTEGER NOT NULL,
+    started_at_ms INTEGER,
+    finished_at_ms INTEGER,
+    inserted INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+);
+CREATE INDEX generation_jobs_status ON generation_jobs(status, id);
+";
+
+pub(super) const MIGRATIONS: [(i64, &str); 5] = [
     (1, SCHEMA_V1),
     (2, SCHEMA_V2),
     (3, SCHEMA_V3),
     (4, SCHEMA_V4),
+    (5, SCHEMA_V5),
 ];

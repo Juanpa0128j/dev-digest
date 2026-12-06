@@ -105,12 +105,14 @@ for the session.
 
 | Key | Lessons | News | Inbox |
 |---|---|---|---|
-| `j` / `k`, arrows | move the choice | move the selection | previous / next card |
+| `j` / `k`, up/down | previous / next lesson | move the selection | previous / next card |
+| `h` / `l`, left/right | move the answer | — | — |
 | `Enter` | pick, then reveal / next | open the headline | approve the card |
 | `1`–`4` | pick an option, then grade | — | — |
 | `a` | — | — | approve |
 | `x` | — | — | discard |
 | `g` | — | — | generate |
+| `c` | — | — | cancel queued jobs |
 | `Tab` | cycle tabs | cycle tabs | cycle tabs |
 | `r` | reload the card | force a feed refresh | reload the inbox |
 | `Esc` | close | close | close |
@@ -198,7 +200,7 @@ OpenCode mode does **not** use the local OpenCode client. The daemon calls the
 remote API directly and adds the `x-opencode-session` header the Go endpoint
 asks for. Use the model id (`deepseek-v4.1-flash`), not `opencode-go/...`.
 
-Fill in the model, key, topics (comma separated) and cards per day, then Save.
+Fill in the model, key, topics (comma separated) and cards per batch, then Save.
 The key is write-only: the field always starts blank, a saved key shows as
 "leave blank to keep", and the settings reply never returns it. Saving writes
 `~/.config/omarchy/devdigest/generator.json` with mode `0600` and applies it
@@ -212,7 +214,7 @@ The same file can be written by hand:
   "model": "deepseek-v4.1-flash",
   "api_key": "...",
   "topics": ["rust", "c", "cpp", "agents", "swe", "architecture"],
-  "per_day": 6
+  "per_batch": 6
 }
 ```
 
@@ -222,10 +224,15 @@ Groq or a local server. Environment overrides: `DEVDIGEST_LLM_API_KEY`,
 `DEVDIGEST_GENERATOR_CONFIG` to move the file and `DEVDIGEST_OPENCODE_BASE` for
 an advanced endpoint override.
 
-Then open `INBOX` and press `g`. `per_day` caps how many cards may be generated
-per local day. In the inbox, `Enter` or `a` approves a card into the new-card
-queue, `x` discards it for good, and `j` / `k` move. Without a configured key
-the generator stays off; everything else keeps working.
+Then open `INBOX` and press `g`. `per_batch` is how many cards each `g` asks
+for; batches append to the existing pending list. The queue is stored in SQLite,
+so a batch keeps running after you close the popup and resumes after a shell
+restart. `c` cancels queued batches; the one already running is allowed to
+finish and still lands in the inbox. In the inbox, `Enter` or `a` approves a
+card into the new-card queue, `x` discards it for good, and `j` / `k` move.
+Without a configured key the generator stays off; everything else keeps working.
+
+![Inbox review with a generated card](docs/images/inbox.png)
 
 ### Widget settings
 
@@ -256,14 +263,15 @@ marks news seen.
 | Path | Contents |
 |---|---|
 | `corpus/` | Markdown lessons with YAML frontmatter (8 Rust, 8 software engineering); the authored spine. Imported decks live in SQLite, not here. |
-| `~/.local/state/omarchy/devdigest/state.db` | SQLite: cards, schedules, reviews, news, feed cache |
+| `~/.local/state/omarchy/devdigest/state.db` | SQLite: cards, schedules, reviews, news, feed cache, generation jobs |
 | `~/.config/omarchy/devdigest/generator.json` | optional model endpoint and key, mode 0600 |
 | `~/.local/bin/devdigest-core` | the daemon binary |
 | `$XDG_RUNTIME_DIR/devdigest.sock` | NDJSON socket, mode 0600 |
 
-The daemon starts on demand from the QML service, exits after 90 idle seconds,
-and reloads the corpus into the database on start. Editing a lesson keeps its
-schedule and review history; renaming its id creates a new card.
+The daemon starts on demand from the QML service, exits after 90 idle seconds
+(unless a generation batch is queued or running), and reloads the corpus into
+the database on start. Editing a lesson keeps its schedule and review history;
+renaming its id creates a new card.
 
 ## Architecture
 
@@ -292,10 +300,10 @@ BarWidget.qml / Panel.qml / Desktop.qml
 - `src/news.rs` is the refresher: 11 sources, conditional GET, per-source
   throttles, four fetches in flight, 5 MiB body cap, canonical-URL dedupe.
 
-Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.reveal`,
-`lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`, `feed.touch`,
-`reminder.claim`, `generate.run`, `inbox.list`, `inbox.approve`, `card.dismiss`,
-`settings.get`, `settings.set`.
+Protocol methods: `hello`, `ping`, `state.get`, `lesson.next`, `lesson.queue`,
+`lesson.reveal`, `lesson.grade`, `corpus.reload`, `feed.list`, `feed.refresh`,
+`feed.touch`, `reminder.claim`, `generate.run`, `generate.cancel`, `inbox.list`,
+`inbox.approve`, `card.dismiss`, `settings.get`, `settings.set`.
 
 Details live in the docs:
 

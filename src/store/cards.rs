@@ -17,51 +17,17 @@ impl Store {
         let allowance = self.new_allowance(new_per_day, now_ms)?;
         let due = self.due_count(new_per_day, now_ms)?;
 
-        let review_id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT c.id FROM cards c
-                 JOIN schedule s ON s.card_id = c.id
-                 WHERE c.active = 1 AND c.pending = 0 AND (s.reps > 0 OR s.lapses > 0) AND s.due_at_ms <= ?1
-                 ORDER BY s.due_at_ms ASC, c.id ASC
-                 LIMIT 1",
-                [now_ms],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = review_id {
+        if let Some(id) = self.due_review_ids(now_ms, 1)?.into_iter().next() {
             return Ok(Some(NextLesson {
                 card: self.card_by_id(&id)?,
                 due,
                 new_remaining: allowance,
             }));
         }
-
         if allowance == 0 {
             return Ok(None);
         }
-        let new_id: Option<String> = self
-            .conn
-            .query_row(
-                // Pick from the track with the fewest cards introduced today,
-                // so any number of tracks round-robins instead of the old
-                // hard-coded rust/swe pair.
-                "SELECT c.id FROM cards c
-                 JOIN schedule s ON s.card_id = c.id
-                 WHERE c.active = 1 AND c.pending = 0 AND c.origin <> 'feed'
-                   AND s.first_reviewed_at_ms IS NULL
-                 ORDER BY (
-                     SELECT COUNT(*) FROM cards c2
-                     JOIN schedule s2 ON s2.card_id = c2.id
-                     WHERE c2.track = c.track AND c2.active = 1
-                       AND s2.first_reviewed_at_ms >= ?1
-                 ) ASC, c.id ASC
-                 LIMIT 1",
-                [day_start_ms(now_ms)],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(id) = new_id else {
+        let Some(id) = self.new_card_ids(now_ms, allowance, 1)?.into_iter().next() else {
             return Ok(None);
         };
         Ok(Some(NextLesson {
@@ -69,6 +35,72 @@ impl Store {
             due,
             new_remaining: allowance - 1,
         }))
+    }
+
+    /// The reader's browse queue: due reviews, then new cards up to the daily
+    /// allowance. The order matches `next_lesson`.
+    pub fn lesson_queue(&self, new_per_day: u32, now_ms: i64, limit: u32) -> Result<LessonQueue> {
+        let allowance = self.new_allowance(new_per_day, now_ms)?;
+        let due = self.due_count(new_per_day, now_ms)?;
+        let limit = limit.clamp(1, 200);
+        let mut ids = self.due_review_ids(now_ms, limit)?;
+        let left = limit.saturating_sub(ids.len() as u32);
+        if left > 0 && allowance > 0 {
+            ids.extend(self.new_card_ids(now_ms, allowance, left.min(allowance))?);
+        }
+        let mut cards = Vec::with_capacity(ids.len());
+        for id in ids {
+            cards.push(self.card_by_id(&id)?);
+        }
+        Ok(LessonQueue {
+            cards,
+            due,
+            new_remaining: allowance,
+        })
+    }
+
+    fn due_review_ids(&self, now_ms: i64, limit: u32) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id FROM cards c
+             JOIN schedule s ON s.card_id = c.id
+             WHERE c.active = 1 AND c.pending = 0 AND (s.reps > 0 OR s.lapses > 0) AND s.due_at_ms <= ?1
+             ORDER BY s.due_at_ms ASC, c.id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![now_ms, limit as i64], |row| row.get(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    fn new_card_ids(&self, now_ms: i64, allowance: u32, limit: u32) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            // Pick from the track with the fewest cards introduced today,
+            // so any number of tracks round-robins instead of the old
+            // hard-coded rust/swe pair.
+            "SELECT c.id FROM cards c
+             JOIN schedule s ON s.card_id = c.id
+             WHERE c.active = 1 AND c.pending = 0 AND c.origin <> 'feed'
+               AND s.first_reviewed_at_ms IS NULL
+             ORDER BY (
+                 SELECT COUNT(*) FROM cards c2
+                 JOIN schedule s2 ON s2.card_id = c2.id
+                 WHERE c2.track = c.track AND c2.active = 1
+                   AND s2.first_reviewed_at_ms >= ?1
+             ) ASC, c.id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![day_start_ms(now_ms), limit.min(allowance) as i64],
+            |row| row.get(0),
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row?);
+        }
+        Ok(ids)
     }
 
     #[allow(dead_code)]

@@ -34,6 +34,9 @@ Item {
   property int inboxPending: 0
   property bool generatorReady: false
   property string generatorError: ""
+  property int generationQueued: 0
+  property int generationRunning: 0
+  property bool generationActive: false
   property int staleSec: 0
   // Learning progress snapshot, used by the desktop dashboard.
   property int reviews7d: 0
@@ -146,6 +149,9 @@ Item {
       root.reviews7d = Math.max(0, parseInt(result.reviews_7d, 10) || 0)
       root.streakDays = Math.max(0, parseInt(result.streak_days, 10) || 0)
       root.inboxPending = Math.max(0, parseInt(result.pending, 10) || 0)
+      root.generationQueued = Math.max(0, parseInt(result.generation_queued, 10) || 0)
+      root.generationRunning = result.generating === true ? 1 : 0
+      root.generationActive = root.generationRunning > 0 || root.generationQueued > 0
       root.generatorReady = result.generator_ready === true
       root.generatorError = String(result.generator_error || "")
     } else if (method === "feed.list" && !hasListener) {
@@ -167,6 +173,46 @@ Item {
 
   function loadNext() {
     if (root.connected) root.request("lesson.next", { new_per_day: root.newPerDay })
+  }
+
+  // A snapshot for j/k browsing. Older daemons fall back to a single card.
+  function loadQueue(callback) {
+    if (!root.connected) {
+      if (callback) callback(null)
+      return
+    }
+    root.request("lesson.queue", { new_per_day: root.newPerDay, limit: 50 }, function(reply) {
+      if (!reply || reply.ok !== true) {
+        var code = reply && reply.error ? String(reply.error.code || "") : ""
+        if (code === "unknown_method") {
+          root.request("lesson.next", { new_per_day: root.newPerDay }, function(next) {
+            if (!next || next.ok !== true) {
+              var nextCode = next && next.error ? String(next.error.code || "") : ""
+              if (nextCode === "no_lessons") {
+                root.lastError = ""
+                if (callback) callback({ cards: [], due: 0, new_remaining: 0 })
+              } else if (callback) callback(null)
+              return
+            }
+            root.lastError = ""
+            var card = next.result && next.result.card ? next.result.card : null
+            if (callback) callback(card
+              ? { cards: [card], due: next.result.due, new_remaining: next.result.new_remaining }
+              : { cards: [], due: 0, new_remaining: 0 })
+          })
+          return
+        }
+        if (callback) callback(null)
+        return
+      }
+      root.lastError = ""
+      var result = reply.result && typeof reply.result === "object" ? reply.result : ({})
+      if (callback) callback({
+        cards: Array.isArray(result.cards) ? result.cards : [],
+        due: result.due,
+        new_remaining: result.new_remaining
+      })
+    })
   }
 
   // The core records the claim, so a restart cannot repeat today's reminder.
@@ -260,12 +306,36 @@ Item {
     root.request("feed.touch", { item_id: String(itemId) })
   }
 
-  function generate() {
-    if (!root.connected || !root.generatorReady) return
+  function generate(callback) {
+    if (!root.connected || !root.generatorReady) {
+      if (callback) callback(null)
+      return
+    }
     root.generatorError = ""
     root.request("generate.run", {}, function(reply) {
-      if (!reply || reply.ok !== true)
+      if (!reply || reply.ok !== true) {
         root.generatorError = root.replyError(reply, "could not start generation")
+      } else {
+        root.generationQueued = Math.max(1, root.generationQueued + 1)
+        root.generationActive = true
+      }
+      if (callback) callback(reply)
+    })
+  }
+
+  function cancelGeneration(callback) {
+    if (!root.connected) {
+      if (callback) callback(0)
+      return
+    }
+    root.request("generate.cancel", {}, function(reply) {
+      var cancelled = reply && reply.ok === true && reply.result
+        ? Math.max(0, parseInt(reply.result.cancelled, 10) || 0) : 0
+      if (cancelled > 0) {
+        root.generationQueued = Math.max(0, root.generationQueued - cancelled)
+        root.generationActive = root.generationRunning > 0 || root.generationQueued > 0
+      }
+      if (callback) callback(cancelled)
     })
   }
 
@@ -281,6 +351,11 @@ Item {
       }
       var result = reply.result && typeof reply.result === "object" ? reply.result : ({})
       root.inboxPending = Math.max(0, parseInt(result.pending, 10) || 0)
+      root.generationQueued = Math.max(0, parseInt(result.queued, 10) || 0)
+      root.generationRunning = Math.max(0, parseInt(result.running, 10) || 0)
+      root.generationActive = result.generating === true
+        || root.generationRunning > 0 || root.generationQueued > 0
+      root.generatorError = String(result.error || "")
       if (callback) callback(Array.isArray(result.items) ? result.items : [])
     })
   }

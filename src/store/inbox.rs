@@ -91,7 +91,7 @@ impl Store {
         Ok(changed == 1)
     }
 
-    /// Generated cards already accepted into the inbox today, for the daily cap.
+    /// Generated cards accepted into the inbox today, kept for stats and the UI.
     pub fn generated_today(&self, now_ms: i64) -> Result<u32> {
         let Some(day) = local_day(now_ms) else {
             return Ok(0);

@@ -20,7 +20,7 @@ Column {
 
   readonly property bool openCode: root.provider === "opencode"
   readonly property bool editing: baseField.activeFocus || modelField.activeFocus
-    || keyField.activeFocus || topicsField.activeFocus || perDayField.activeFocus
+    || keyField.activeFocus || topicsField.activeFocus || perBatchField.activeFocus
   readonly property color dim: Qt.darker(root.foreground, 1.5)
   readonly property color faint: Qt.darker(root.foreground, 1.9)
 
@@ -39,7 +39,7 @@ Column {
       modelField.text = String(view.model || "")
       keyField.text = ""
       topicsField.text = (view.topics || []).join(", ")
-      perDayField.text = String(view.per_day || 6)
+      perBatchField.text = String(view.per_batch || view.per_day || 6)
       root.status = ""
       root.loaded = true
     })
@@ -57,7 +57,7 @@ Column {
       provider: root.provider,
       model: modelField.text.trim(),
       topics: list,
-      per_day: Math.max(1, Math.min(30, parseInt(perDayField.text, 10) || 6))
+      per_batch: Math.max(1, Math.min(30, parseInt(perBatchField.text, 10) || 6))
     }
     if (root.provider === "openai_compatible") payload.base_url = baseField.text.trim()
     if (keyField.text.trim() !== "") payload.api_key = keyField.text.trim()
@@ -224,14 +224,14 @@ Column {
   Text {
     width: parent.width
     textFormat: Text.PlainText
-    text: "Cards per day"
+    text: "Cards per batch"
     color: root.dim
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
   }
 
   TextField {
-    id: perDayField
+    id: perBatchField
     width: Style.space(80)
     foreground: root.foreground
     font.family: root.fontFamily

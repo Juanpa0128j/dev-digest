@@ -14,14 +14,14 @@ use crate::generate;
 use crate::news::SourceSpec;
 use crate::scheduler::Grade;
 use crate::store::{
-    Card, GradeResult, Item, LoadStats, NextLesson, Reminder, Reveal, SourceCache, Store,
-    StoreError,
+    Card, GenerationJob, GenerationStatus, GradeResult, Item, LessonQueue, LoadStats, NextLesson,
+    Reminder, Reveal, SourceCache, Store, StoreError,
 };
 
 /// Everything the generator needs from startup: the job channel, the loaded
 /// config, and the file the settings page writes.
 pub struct GeneratorSetup {
-    pub tx: Option<UnboundedSender<generate::Job>>,
+    pub tx: Option<UnboundedSender<()>>,
     pub config: Option<generate::Config>,
     pub path: PathBuf,
 }
@@ -44,7 +44,7 @@ pub struct AppState {
     core_version: &'static str,
     client: reqwest::Client,
     refresh_tx: Option<UnboundedSender<()>>,
-    generate_tx: Option<UnboundedSender<generate::Job>>,
+    generate_tx: Option<UnboundedSender<()>>,
     generator: Mutex<Option<generate::Config>>,
     generator_path: PathBuf,
     generate_error: Mutex<Option<String>>,
@@ -62,6 +62,9 @@ pub struct Snapshot {
     pub uptime_sec: i64,
     pub generator_ready: bool,
     pub generator_error: Option<String>,
+    pub generating: bool,
+    pub generation_queued: u64,
+    pub generated_today: u32,
 }
 
 impl AppState {
@@ -73,6 +76,7 @@ impl AppState {
         refresh_tx: Option<UnboundedSender<()>>,
         generator: GeneratorSetup,
     ) -> Self {
+        let generate_error = store.latest_generation_error().ok().flatten();
         Self {
             started_at_ms: now_ms(),
             store: Mutex::new(store),
@@ -83,7 +87,7 @@ impl AppState {
             generate_tx: generator.tx,
             generator: Mutex::new(generator.config),
             generator_path: generator.path,
-            generate_error: Mutex::new(None),
+            generate_error: Mutex::new(generate_error),
         }
     }
 
@@ -109,6 +113,7 @@ impl AppState {
         let unread = store.unread_count(now_ms)?;
         let stats = store.review_stats(now_ms)?;
         let pending = store.pending_count()?;
+        let generation = store.generation_status(now_ms)?;
         Ok(Snapshot {
             due,
             unread,
@@ -128,6 +133,9 @@ impl AppState {
                 .lock()
                 .ok()
                 .and_then(|error| error.clone()),
+            generating: generation.running > 0,
+            generation_queued: generation.queued,
+            generated_today: generation.generated_today,
         })
     }
 
@@ -140,6 +148,18 @@ impl AppState {
             .lock()
             .expect("store lock poisoned")
             .next_lesson(new_per_day, now_ms)
+    }
+
+    pub fn lesson_queue(
+        &self,
+        new_per_day: u32,
+        now_ms: i64,
+        limit: u32,
+    ) -> Result<LessonQueue, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .lesson_queue(new_per_day, now_ms, limit)
     }
 
     pub fn grade(
@@ -208,25 +228,77 @@ impl AppState {
         Ok(generate::view(Some(&next)))
     }
 
-    /// Queue a generation job. Never waits on the network; the worker does.
-    pub fn request_generate(&self, topics: Option<Vec<String>>, count: Option<u32>) -> bool {
+    /// Persist a batch, then wake the worker. Never waits on the network.
+    pub fn request_generate(
+        &self,
+        topics: Option<Vec<String>>,
+        count: Option<u32>,
+    ) -> Result<Option<i64>, StoreError> {
         let Some(tx) = &self.generate_tx else {
-            return false;
+            return Ok(None);
         };
         let Some(config) = self.generator.lock().ok().and_then(|config| config.clone()) else {
-            return false;
+            return Ok(None);
         };
         let topics = topics
             .filter(|list| !list.is_empty())
             .unwrap_or_else(|| config.topics.clone());
-        let count = count.unwrap_or(config.per_day).clamp(1, config.per_day);
-        *self.generate_error.lock().expect("generate lock poisoned") = None;
-        tx.send(generate::Job { topics, count }).is_ok()
+        let count = count.unwrap_or(config.per_batch).clamp(1, config.per_batch);
+        let job_id = {
+            let mut store = self.store.lock().expect("store lock poisoned");
+            store.enqueue_generation(&topics, count, now_ms())?
+        };
+        if let Ok(mut error) = self.generate_error.lock() {
+            *error = None;
+        }
+        let _ = tx.send(());
+        Ok(Some(job_id))
+    }
+
+    pub fn claim_generation(&self, now_ms: i64) -> Result<Option<GenerationJob>, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .claim_generation(now_ms)
+    }
+
+    pub fn finish_generation(
+        &self,
+        job_id: i64,
+        inserted: usize,
+        error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .finish_generation(job_id, inserted, error, now_ms)?;
+        if let Ok(mut current) = self.generate_error.lock() {
+            *current = error.map(str::to_string);
+        }
+        Ok(())
+    }
+
+    /// Cancel queued batches only; a running request is allowed to finish.
+    pub fn cancel_generation(&self, job_id: Option<i64>) -> Result<usize, StoreError> {
+        self.store
+            .lock()
+            .expect("store lock poisoned")
+            .cancel_queued_generations(job_id, now_ms())
+    }
+
+    pub fn generation_active(&self) -> bool {
+        match self.store.lock().map(|store| store.generation_counts()) {
+            Ok(Ok((queued, running))) => queued + running > 0,
+            // If the database cannot be read, keep the daemon alive rather
+            // than risk killing a batch.
+            _ => true,
+        }
     }
 
     /// One job: a few cards per topic, stored pending. Topics that fail are
     /// reported and do not discard the cards the other topics produced.
-    pub async fn run_generation(&self, job: generate::Job) -> Result<generate::Stats, String> {
+    pub async fn run_generation(&self, job: GenerationJob) -> Result<generate::Outcome, String> {
         let config = self
             .generator
             .lock()
@@ -234,20 +306,11 @@ impl AppState {
             .clone()
             .ok_or_else(|| "generator is not configured".to_string())?;
 
-        let remaining = {
-            let store = self.store.lock().expect("store lock poisoned");
-            config.per_day.saturating_sub(
-                store
-                    .generated_today(now_ms())
-                    .map_err(|err| err.to_string())?,
-            )
-        };
-        if remaining == 0 {
-            return Ok(generate::Stats::default());
-        }
-
-        let count = job.count.clamp(1, remaining);
+        let count = job.count.clamp(1, config.per_batch);
         let topics = job.topics;
+        if topics.is_empty() {
+            return Err("no topics were queued".to_string());
+        }
         let total = topics.len().max(1) as u32;
         let mut lessons = Vec::new();
         let mut errors = Vec::new();
@@ -281,17 +344,31 @@ impl AppState {
         if let Some(error) = &error {
             tracing::warn!(%error, "some generation topics failed");
         }
-        *self.generate_error.lock().expect("generate lock poisoned") = error;
-        Ok(generate::Stats {
-            requested: count,
-            inserted,
-            pending,
+        Ok(generate::Outcome {
+            stats: generate::Stats {
+                requested: count,
+                inserted,
+                pending,
+            },
+            error,
         })
     }
 
-    pub fn inbox(&self, limit: u32) -> Result<(Vec<Card>, u64), StoreError> {
+    pub fn inbox(
+        &self,
+        limit: u32,
+        now_ms: i64,
+    ) -> Result<(Vec<Card>, u64, GenerationStatus, Option<String>), StoreError> {
         let store = self.store.lock().expect("store lock poisoned");
-        Ok((store.inbox_cards(limit)?, store.pending_count()?))
+        let cards = store.inbox_cards(limit)?;
+        let pending = store.pending_count()?;
+        let generation = store.generation_status(now_ms)?;
+        let error = self
+            .generate_error
+            .lock()
+            .ok()
+            .and_then(|error| error.clone());
+        Ok((cards, pending, generation, error))
     }
 
     pub fn approve(&self, card_id: &str) -> Result<bool, StoreError> {

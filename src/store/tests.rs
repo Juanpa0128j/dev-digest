@@ -252,7 +252,7 @@ fn schema_migrates_to_latest_version() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let sources: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM sources", [], |row| row.get(0))
@@ -278,7 +278,7 @@ fn migrates_a_version_one_database_without_losing_cards() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let cards: i64 = store
         .conn
         .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
@@ -698,4 +698,109 @@ fn the_daily_generation_cap_resets_with_the_day() {
     store.record_generated(4, NOW).unwrap();
     assert_eq!(store.generated_today(NOW).unwrap(), 4);
     assert_eq!(store.generated_today(NOW + DAY_MS).unwrap(), 0);
+}
+
+#[test]
+fn lesson_queue_lists_new_cards_in_reader_order() {
+    let dir = two_track_corpus();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+
+    let queue = store.lesson_queue(3, NOW, 10).unwrap();
+    assert_eq!(queue.cards.len(), 2);
+    assert_eq!(queue.cards[0].id, "rust.alpha-lesson");
+    assert_eq!(queue.cards[1].id, "swe.gamma-lesson");
+    assert_eq!(queue.due, 2);
+    assert_eq!(queue.new_remaining, 2);
+
+    store
+        .grade("rust.alpha-lesson", Grade::Good, 0, NOW)
+        .unwrap();
+    let after = store.lesson_queue(3, NOW, 10).unwrap();
+    assert_eq!(after.cards.len(), 1);
+    assert_eq!(after.cards[0].id, "swe.gamma-lesson");
+    assert_eq!(after.new_remaining, 1);
+}
+
+#[test]
+fn lesson_queue_honors_the_new_allowance() {
+    let dir = two_track_corpus();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+
+    let queue = store.lesson_queue(1, NOW, 10).unwrap();
+    assert_eq!(queue.cards.len(), 1);
+    assert_eq!(queue.new_remaining, 1);
+    assert_eq!(queue.due, 1);
+}
+
+#[test]
+fn lesson_queue_lists_due_reviews_before_new_cards() {
+    let dir = two_track_corpus();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+    store
+        .grade("rust.alpha-lesson", Grade::Good, 0, NOW)
+        .unwrap();
+
+    let queue = store.lesson_queue(3, NOW + DAY_MS + 1, 10).unwrap();
+    assert_eq!(queue.cards.len(), 2);
+    assert_eq!(queue.cards[0].id, "rust.alpha-lesson");
+    assert_eq!(queue.cards[1].id, "swe.gamma-lesson");
+    assert_eq!(queue.due, 2);
+}
+
+#[test]
+fn lesson_queue_skips_pending_generated_cards() {
+    let dir = corpus_dir();
+    let mut store = Store::open_in_memory().unwrap();
+    store.load_corpus(dir.path()).unwrap();
+    let card = generated("What is a queue?");
+    store
+        .insert_generated(std::slice::from_ref(&card), NOW)
+        .unwrap();
+
+    let queue = store.lesson_queue(3, NOW, 10).unwrap();
+    assert!(queue.cards.iter().all(|queued| queued.id != card.id));
+    assert_eq!(queue.cards.len(), 1);
+}
+
+#[test]
+fn generation_jobs_survive_a_runner_restart() {
+    let mut store = Store::open_in_memory().unwrap();
+    let topics = vec!["rust".to_string()];
+
+    let first = store.enqueue_generation(&topics, 2, NOW).unwrap();
+    let second = store.enqueue_generation(&topics, 1, NOW + 1).unwrap();
+    assert_eq!((first, second), (1, 2));
+    assert_eq!(store.generation_counts().unwrap(), (2, 0));
+
+    let job = store.claim_generation(NOW).unwrap().expect("claimed job");
+    assert_eq!(job.id, first);
+    assert_eq!(job.topics, topics);
+    assert_eq!(job.count, 2);
+    assert_eq!(store.generation_counts().unwrap(), (1, 1));
+
+    assert_eq!(store.requeue_running_generations().unwrap(), 1);
+    assert_eq!(store.generation_counts().unwrap(), (2, 0));
+    let again = store.claim_generation(NOW).unwrap().expect("reclaimed job");
+    assert_eq!(again.id, first);
+}
+
+#[test]
+fn cancelling_queued_jobs_leaves_the_running_one_alone() {
+    let mut store = Store::open_in_memory().unwrap();
+    let topics = vec!["rust".to_string()];
+
+    store.enqueue_generation(&topics, 1, NOW).unwrap();
+    store.enqueue_generation(&topics, 1, NOW).unwrap();
+    let running = store.claim_generation(NOW).unwrap().expect("claimed job");
+
+    assert_eq!(store.cancel_queued_generations(None, NOW).unwrap(), 1);
+    assert_eq!(store.generation_counts().unwrap(), (0, 1));
+
+    store.finish_generation(running.id, 1, None, NOW).unwrap();
+    assert_eq!(store.generation_counts().unwrap(), (0, 0));
+    let status = store.generation_status(NOW).unwrap();
+    assert_eq!(status.generated_today, 0);
 }

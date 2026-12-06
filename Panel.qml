@@ -38,6 +38,10 @@ Panel {
   // Phases: loading, reading, revealed, graded, empty, offline.
   property string phase: "loading"
   property var card: null
+  property var lessonQueue: []
+  property int lessonIndex: 0
+  readonly property string queuePosition: root.lessonQueue.length > 0
+    ? (root.lessonIndex + 1) + " / " + root.lessonQueue.length : ""
   readonly property bool isRecall: card && card.question
     ? String(card.question.type || "") === "recall" : false
   property int picked: -1
@@ -96,6 +100,8 @@ Panel {
     root.startedMs = 0
     root.offlineNote = ""
     root.errorText = ""
+    root.lessonQueue = []
+    root.lessonIndex = 0
 
     if (!root.service || !root.service.connected) {
       root.phase = "offline"
@@ -103,36 +109,71 @@ Panel {
     }
 
     root.awaitingReply = true
-    root.service.request("lesson.next", { new_per_day: root.service.newPerDay }, function(reply) {
+    root.service.loadQueue(function(queue) {
       root.awaitingReply = false
-      if (!reply) {
+      if (!queue) {
         root.phase = "offline"
+        root.errorText = root.service ? String(root.service.lastError || "") : ""
         return
       }
-      if (reply.ok === true) {
-        const result = reply.result || ({})
-        const next = result.card || ({})
-        if (!next.id) {
-          root.phase = "offline"
-          root.errorText = "The core sent no card."
-          return
-        }
-        root.card = next
-        root.picked = -1
-        root.reveal = null
-        root.gradeResult = null
-        root.startedMs = Date.now()
-        root.phase = "reading"
-        return
-      }
-      var error = reply.error || ({})
-      if (String(error.code || "") === "no_lessons") {
+      var cards = Array.isArray(queue.cards) ? queue.cards : []
+      root.lessonQueue = cards
+      root.lessonIndex = 0
+      if (cards.length === 0) {
         root.phase = "empty"
         return
       }
-      root.phase = "offline"
-      root.errorText = String(error.message || error.code || "request failed")
+      root.showCard(cards[0])
     })
+  }
+
+  function showCard(card) {
+    root.card = card
+    root.picked = -1
+    root.reveal = null
+    root.gradeResult = null
+    root.startedMs = Date.now()
+    root.offlineNote = ""
+    root.errorText = ""
+    root.phase = "reading"
+  }
+
+  function removeCurrentCard() {
+    var queue = root.lessonQueue.slice()
+    if (root.lessonIndex >= 0 && root.lessonIndex < queue.length)
+      queue.splice(root.lessonIndex, 1)
+    root.lessonQueue = queue
+    if (root.lessonIndex >= queue.length)
+      root.lessonIndex = Math.max(0, queue.length - 1)
+  }
+
+  // Drop the graded card, then show the next one (or the previous on k).
+  function advanceAfterGrade(step) {
+    var index = root.lessonIndex
+    root.removeCurrentCard()
+    if (root.lessonQueue.length === 0) {
+      root.reload()
+      return
+    }
+    var next = index
+    if (step < 0) next = index - 1
+    if (next < 0) next = root.lessonQueue.length - 1
+    if (next >= root.lessonQueue.length) next = 0
+    root.lessonIndex = next
+    root.showCard(root.lessonQueue[next])
+  }
+
+  function selectLesson(step) {
+    if (root.lessonQueue.length === 0) return
+    if (root.phase === "graded") {
+      root.advanceAfterGrade(step > 0 ? 0 : -1)
+      return
+    }
+    var next = root.lessonIndex + step
+    if (next < 0) next = root.lessonQueue.length - 1
+    if (next >= root.lessonQueue.length) next = 0
+    root.lessonIndex = next
+    root.showCard(root.lessonQueue[next])
   }
 
   function replyError(reply, fallback) {
@@ -255,7 +296,14 @@ Panel {
       onMoveRequested: function(dx, dy) {
         if (root.tab === "news") newsView.moveSelection(dy !== 0 ? dy : dx)
         else if (root.tab === "inbox") inboxView.move(dy !== 0 ? dy : dx)
-        else root.movePick(dx, dy)
+        else if (root.tab === "lessons") {
+          if (dy !== 0) {
+            root.selectLesson(dy)
+            scroll.contentY = 0
+          } else {
+            root.movePick(dx, dy)
+          }
+        }
       }
       onActivateRequested: {
         if (root.tab === "news") {
@@ -271,9 +319,13 @@ Panel {
           return
         }
         if (root.phase === "reading" && (root.picked >= 0 || root.isRecall)) root.check()
-        else if (root.phase === "graded" || root.phase === "empty" || root.phase === "offline") root.reload()
+        else if (root.phase === "graded") root.advanceAfterGrade(0)
+        else if (root.phase === "empty" || root.phase === "offline") root.reload()
       }
       onCloseRequested: root.close()
+      onDeleteRequested: {
+        if (root.tab === "inbox") inboxView.discard()
+      }
       onTabRequested: function(direction) {
         var order = ["lessons", "news", "inbox", "settings"]
         var index = order.indexOf(root.tab)
@@ -291,8 +343,8 @@ Panel {
         }
         if (root.tab === "inbox") {
           if (t === "a" || t === "A") inboxView.approve()
-          else if (t === "x" || t === "X") inboxView.discard()
           else if (t === "g" || t === "G") inboxView.generate()
+          else if (t === "c" || t === "C") inboxView.cancelQueued()
           else if (t === "r" || t === "R") inboxView.load()
           return
         }
@@ -469,6 +521,7 @@ Panel {
             width: scroll.width
             phase: root.phase
             card: root.card
+            queuePosition: root.queuePosition
             picked: root.picked
             reveal: root.reveal
             gradeResult: root.gradeResult

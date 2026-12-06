@@ -9,6 +9,7 @@ Column {
 
   property string phase: "loading"
   property var card: null
+  property string queuePosition: ""
   property int picked: -1
   property var reveal: null
   property var gradeResult: null
@@ -48,9 +49,11 @@ Column {
 
   readonly property string hint: {
     if (root.phase === "reading")
-      return root.isRecall ? "enter reveal · esc close" : "1-4 pick · enter check · esc close";
-    if (root.phase === "revealed") return "1 again · 2 hard · 3 good · 4 easy"
-    if (root.phase === "graded") return "enter next · esc close"
+      return root.isRecall
+        ? "j/k lesson · enter reveal · esc close"
+        : "j/k lesson · h/l option · 1-4 pick · enter check";
+    if (root.phase === "revealed") return "j/k lesson · 1 again · 2 hard · 3 good · 4 easy"
+    if (root.phase === "graded") return "j/k lesson · enter next · esc close"
     if (root.phase === "empty") return "r reload · esc close"
     if (root.phase === "offline") return "enter retry · esc close"
     return "esc close"
@@ -133,7 +136,7 @@ Column {
       visible: root.track !== ""
       width: parent.width
       textFormat: Text.PlainText
-      text: root.track
+      text: root.track + (root.queuePosition !== "" ? "  ·  " + root.queuePosition : "")
       color: Commons.Color.accent
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption

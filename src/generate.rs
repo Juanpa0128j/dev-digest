@@ -9,13 +9,14 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 
 use crate::corpus::{Lesson, Question, Snippet, valid_track};
-use crate::state::AppState;
+use crate::state::{AppState, now_ms};
 use crate::store::short_hash;
 
 mod client;
@@ -56,7 +57,7 @@ pub struct Config {
     pub api_key: String,
     pub session: String,
     pub topics: Vec<String>,
-    pub per_day: u32,
+    pub per_batch: u32,
 }
 
 /// What the settings page sees. The key is reduced to a boolean.
@@ -66,7 +67,7 @@ pub struct SettingsView {
     pub base_url: String,
     pub model: String,
     pub topics: Vec<String>,
-    pub per_day: u32,
+    pub per_batch: u32,
     pub has_key: bool,
 }
 
@@ -82,16 +83,10 @@ pub struct SettingsInput {
     pub api_key: Option<String>,
     #[serde(default)]
     pub topics: Option<Vec<String>>,
-    #[serde(default)]
-    pub per_day: Option<u32>,
+    #[serde(default, alias = "per_day")]
+    pub per_batch: Option<u32>,
     #[serde(default)]
     pub clear_key: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct Job {
-    pub topics: Vec<String>,
-    pub count: u32,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -99,6 +94,12 @@ pub struct Stats {
     pub requested: u32,
     pub inserted: usize,
     pub pending: u64,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Outcome {
+    pub stats: Stats,
+    pub error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +111,8 @@ struct FileConfig {
     session: Option<String>,
     #[serde(default)]
     topics: Vec<String>,
-    per_day: Option<u32>,
+    #[serde(default, alias = "per_day")]
+    per_batch: Option<u32>,
 }
 
 pub fn config_path() -> PathBuf {
@@ -151,7 +153,7 @@ pub fn load_from(path: &Path) -> Result<Option<Config>, String> {
         .or(file.model)
         .unwrap_or_else(|| "gpt-4.1-mini".to_string());
     let topics = topics_or_default(file.topics);
-    let per_day = file.per_day.unwrap_or(6).clamp(1, 30);
+    let per_batch = file.per_batch.unwrap_or(6).clamp(1, 30);
 
     match provider {
         Provider::OpenCode => {
@@ -173,7 +175,7 @@ pub fn load_from(path: &Path) -> Result<Option<Config>, String> {
                 api_key,
                 session: file.session.unwrap_or_else(|| session_for(path)),
                 topics,
-                per_day,
+                per_batch,
             }))
         }
         Provider::OpenAiCompatible => {
@@ -198,7 +200,7 @@ pub fn load_from(path: &Path) -> Result<Option<Config>, String> {
                 api_key,
                 session: String::new(),
                 topics,
-                per_day,
+                per_batch,
             }))
         }
     }
@@ -211,7 +213,7 @@ pub fn view(config: Option<&Config>) -> SettingsView {
             base_url: config.base_url.clone(),
             model: config.model.clone(),
             topics: config.topics.clone(),
-            per_day: config.per_day,
+            per_batch: config.per_batch,
             has_key: !config.api_key.is_empty(),
         },
         None => SettingsView {
@@ -222,7 +224,7 @@ pub fn view(config: Option<&Config>) -> SettingsView {
                 .iter()
                 .map(|topic| topic.to_string())
                 .collect(),
-            per_day: 6,
+            per_batch: 6,
             has_key: false,
         },
     }
@@ -250,9 +252,9 @@ pub fn apply(current: Option<&Config>, input: SettingsInput) -> Result<Config, S
                     .collect()
             }),
     };
-    let per_day = input
-        .per_day
-        .or_else(|| current.map(|config| config.per_day))
+    let per_batch = input
+        .per_batch
+        .or_else(|| current.map(|config| config.per_batch))
         .unwrap_or(6)
         .clamp(1, 30);
     let model = input
@@ -277,7 +279,7 @@ pub fn apply(current: Option<&Config>, input: SettingsInput) -> Result<Config, S
                     .map(|config| config.session.clone())
                     .unwrap_or_default(),
                 topics,
-                per_day,
+                per_batch,
             })
         }
         Provider::OpenAiCompatible => {
@@ -297,7 +299,7 @@ pub fn apply(current: Option<&Config>, input: SettingsInput) -> Result<Config, S
                 api_key,
                 session: String::new(),
                 topics,
-                per_day,
+                per_batch,
             })
         }
     }
@@ -315,7 +317,7 @@ pub fn save_to(path: &Path, config: &Config) -> Result<(), String> {
             "api_key": config.api_key,
             "session": config.session,
             "topics": config.topics,
-            "per_day": config.per_day,
+            "per_batch": config.per_batch,
         }),
         Provider::OpenAiCompatible => serde_json::json!({
             "provider": config.provider.as_str(),
@@ -323,7 +325,7 @@ pub fn save_to(path: &Path, config: &Config) -> Result<(), String> {
             "model": config.model,
             "api_key": config.api_key,
             "topics": config.topics,
-            "per_day": config.per_day,
+            "per_batch": config.per_batch,
         }),
     };
     let text = serde_json::to_string_pretty(&value).map_err(|err| err.to_string())?;
@@ -605,17 +607,49 @@ fn clean(value: &str) -> String {
 
 /// Consume generation jobs one at a time. A failure is logged and the next job
 /// still runs, so one bad topic cannot wedge the queue.
-pub fn spawn(state: Arc<AppState>, mut rx: UnboundedReceiver<Job>) -> JoinHandle<()> {
+pub fn spawn(state: Arc<AppState>, mut rx: UnboundedReceiver<()>) -> JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(job) = rx.recv().await {
-            match state.run_generation(job).await {
-                Ok(stats) => tracing::info!(
-                    requested = stats.requested,
-                    inserted = stats.inserted,
-                    pending = stats.pending,
-                    "generated cards"
-                ),
-                Err(error) => tracing::warn!(%error, "generation failed"),
+        loop {
+            match state.claim_generation(now_ms()) {
+                Ok(Some(job)) => {
+                    let id = job.id;
+                    match state.run_generation(job).await {
+                        Ok(outcome) => {
+                            if let Err(error) = state.finish_generation(
+                                id,
+                                outcome.stats.inserted,
+                                outcome.error.as_deref(),
+                                now_ms(),
+                            ) {
+                                tracing::warn!(%error, "cannot finish generation job");
+                            }
+                            tracing::info!(
+                                job = id,
+                                requested = outcome.stats.requested,
+                                inserted = outcome.stats.inserted,
+                                pending = outcome.stats.pending,
+                                "generated cards"
+                            );
+                        }
+                        Err(error) => {
+                            if let Err(finish) =
+                                state.finish_generation(id, 0, Some(&error), now_ms())
+                            {
+                                tracing::warn!(%finish, "cannot finish generation job");
+                            }
+                            tracing::warn!(job = id, %error, "generation failed");
+                        }
+                    }
+                }
+                Ok(None) => {
+                    if rx.recv().await.is_none() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot claim generation job");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
             }
         }
     })

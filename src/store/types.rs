@@ -73,6 +73,30 @@ pub struct NextLesson {
     pub new_remaining: u32,
 }
 
+/// A snapshot for the reader's j/k browsing: due reviews, then new cards.
+#[derive(Debug, Clone)]
+pub struct LessonQueue {
+    pub cards: Vec<Card>,
+    pub due: u64,
+    pub new_remaining: u32,
+}
+
+/// One durable generation batch. The worker claims it from SQLite, so a shell
+/// or daemon restart does not lose it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationJob {
+    pub id: i64,
+    pub topics: Vec<String>,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct GenerationStatus {
+    pub queued: u64,
+    pub running: u64,
+    pub generated_today: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GradeResult {
     pub answer: i64,

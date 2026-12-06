@@ -175,7 +175,7 @@ fn a_blank_key_keeps_the_current_one() {
         api_key: "secret".to_string(),
         session: String::new(),
         topics: vec!["rust".to_string()],
-        per_day: 4,
+        per_batch: 4,
     };
     let next = apply(
         Some(&current),
@@ -200,7 +200,7 @@ fn saving_writes_a_private_file_and_reloads() {
         api_key: "k".to_string(),
         session: "devdigest-test".to_string(),
         topics: vec!["rust".to_string(), "c".to_string()],
-        per_day: 5,
+        per_batch: 5,
     };
     save_to(&path, &config).unwrap();
 

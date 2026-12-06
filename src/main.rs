@@ -197,14 +197,18 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     };
 
     let (generate_tx, generate_rx): (
-        Option<mpsc::UnboundedSender<generate::Job>>,
-        Option<mpsc::UnboundedReceiver<generate::Job>>,
+        Option<mpsc::UnboundedSender<()>>,
+        Option<mpsc::UnboundedReceiver<()>>,
     ) = if cli.stdio {
         (None, None)
     } else {
         let (tx, rx) = mpsc::unbounded_channel();
         (Some(tx), Some(rx))
     };
+
+    if let Err(error) = store.requeue_running_generations() {
+        tracing::warn!(%error, "cannot requeue generation jobs");
+    }
 
     let state = Arc::new(AppState::new(
         protocol::VERSION,

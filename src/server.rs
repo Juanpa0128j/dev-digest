@@ -78,6 +78,12 @@ async fn serve_uds(
             }
             _ = ticker.tick() => {
                 let Some(limit) = idle_exit else { continue };
+                // A batch can outlive the panel. Do not exit while it is
+                // queued or running; the worker reports when the queue drains.
+                if state.generation_active() {
+                    last_idle_ms.store(now_ms(), Ordering::SeqCst);
+                    continue;
+                }
                 let live = clients.load(Ordering::SeqCst);
                 let idle_for = now_ms().saturating_sub(last_idle_ms.load(Ordering::SeqCst));
                 if live == 0 && idle_for >= limit.as_millis() as i64 {

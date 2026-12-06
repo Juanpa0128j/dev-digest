@@ -24,15 +24,17 @@ there is no TCP listener. Everything is local and keyless.
 | `docs/PLAN.md` | ~205 | decisions, protocol, milestones |
 | `src/dispatch.rs` | ~350 | the whole backend API in one match |
 | `src/scheduler.rs` | 163 | SM-2, pure and easy to test |
-| `src/store/` | ~1550 | schema, cards, recall, inbox, corpus, feeds, reminder |
+| `src/store/` | ~1750 | schema, cards, recall, generation jobs, inbox, corpus, feeds, reminder |
 | `src/deck.rs` | ~260 | `--import` parsing: JSON, CSV/TSV/Markdown, HTML flattening |
-| `src/generate.rs` | ~430 | config, providers, prompt, validation, settings merge |
+| `src/generate.rs` | ~460 | config, providers, prompt, validation, settings merge, worker |
 | `src/generate/client.rs` | ~90 | the two transports |
-| `src/store/inbox.rs` | ~150 | pending cards, approve, discard, daily cap |
+| `src/store/generation.rs` | ~140 | durable job claim, finish, requeue, cancel |
+| `src/store/inbox.rs` | ~150 | pending cards, approve, discard, generated-today counter |
 | `src/news.rs` | 338 | sources, conditional GET, throttles |
-| `Service.qml` | ~540 | socket lifecycle, reconnect, settings push |
-| `Panel.qml` | ~520 | reader state machine, four tabs, keys |
-| `SettingsView.qml` | ~290 | provider form and write-only key |
+| `Service.qml` | ~640 | socket lifecycle, reconnect, queue, generation status |
+| `Panel.qml` | ~600 | reader state machine, queue cursor, four tabs, keys |
+| `InboxView.qml` | ~350 | pending review, generate, cancel queued |
+| `SettingsView.qml` | ~290 | provider form, batch size, write-only key |
 | `Desktop.qml` | 234 | layer-shell dashboard, empty input mask |
 
 Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
@@ -77,6 +79,15 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 14. **Secrets stay on https.** An OpenAI-compatible base URL must be `https`,
     unless the host is localhost. The OpenCode endpoint is fixed to the remote
     https URL.
+15. **The reader queue is a snapshot.** `lesson.queue` orders due reviews, then
+    new cards up to the allowance. `j/k` moves a client cursor; browsing does
+    not spend the new-card allowance until a card is graded.
+16. **Generation is durable and at-least-once.** Jobs live in SQLite;
+    `running` rows are requeued on startup. Deterministic card ids plus
+    `INSERT OR IGNORE` make retries idempotent, and cancellation only touches
+    `queued` rows.
+17. **Idle exit cannot kill a batch.** `src/server.rs` skips the idle timeout
+    while any generation row is queued or running.
 
 ## Risk areas, highest first
 
@@ -86,21 +97,22 @@ Suggested route: `dispatch.rs` → `scheduler.rs` → `store/cards.rs` →
 | Protocol parsing | `src/protocol.rs`, `src/dispatch.rs`: 1 MiB cap, bad line never kills the connection, ids |
 | SQL and migrations | `src/store/schema.rs`, `src/store.rs`: `user_version`, WAL, deactivation vs. deletion |
 | Feed fetching | `src/news.rs`: 5 MiB cap, 4 concurrent, conditional GET, no unbounded growth |
-| QML key routing | `Panel.qml` + `Ui/PanelKeyCatcher`: `Tab`, `Esc`, digits, `r`; focus follows `open` |
+| QML key routing | `Panel.qml` + `Ui/PanelKeyCatcher`: `Tab`, `Esc`, digits, `j/k` lesson, `h/l` answer, `c` cancel; focus follows `open` |
 | Panel sizing | `Panel.qml`: content lives in a `Component` scope, so `viewHeight` is read via `loadedContent` |
 | Layer shell | `Desktop.qml`: `WlrLayer.Bottom`, empty `Region`, `exclusiveZone: 0`, one window per output |
 | Reminder | `src/store/reminder.rs`, `Service.qml`: local-day boundary, no duplicate on restart |
 | Import parsing | `src/deck.rs`: quote handling, HTML stripping, Markdown blocks, empty rows, dedupe by prompt |
 | Origin isolation | `src/store/corpus.rs`, `src/store/cards.rs`: reload scope, new-card queries |
 | Generation | `src/generate.rs`: response extraction, field validation, dedupe; key never logged |
-| Inbox | `src/store/inbox.rs`: approve creates the schedule, discard is permanent, daily cap |
+| Generation queue | `src/store/generation.rs`, `src/state.rs`, `src/generate.rs`: claim/requeue, queued vs. running cancel, idle guard, at-least-once retries |
+| Inbox | `src/store/inbox.rs`: approve creates the schedule, discard is permanent, cancellation only affects queued batches |
 | Settings | `src/state.rs`, `src/generate.rs`: live swap, atomic 0600 write, key never echoed |
 
 ## Run it
 
 ```bash
 ./dev check                 # fmt --check, clippy -D warnings, tests, manifest validate
-./dev test                  # 136 tests
+./dev test                  # 144 tests
 omarchy plugin validate .
 ```
 
@@ -118,15 +130,18 @@ opens the popup; `Tab` switches to news.
 
 - Layer-shell placement and the empty input mask (checked by hand: clicks pass
   through, windows cover the tiles).
-- QML focus and key routing (checked by hand through the reader and news tabs).
+- QML focus and key routing (checked by hand: `j/k` changes the queue
+  position, `Tab` reaches the inbox, `c` reports cancellation).
 - The notification click action (the argv was verified directly; the toast has
   not been clicked).
 - The recall reader (no options, `Enter` reveals, `ANSWER` block) was checked by
   hand in the running shell.
 - The inbox tab, its pending badge and the generate → approve flow were verified
-  over the protocol with a mock OpenAI-compatible endpoint. A clean screenshot of
-  a populated inbox was not captured: the panel in this session kept losing
-  keyboard focus and closing before the tab could be driven.
+  over the protocol with a mock OpenAI-compatible endpoint. A populated inbox
+  screenshot is in `docs/images/inbox.png`.
+- Durable generation was verified with a slow mock provider: three batches, one
+  running, two queued, `generate.cancel` cancelled two, and the running batch
+  still inserted its card after the idle timeout.
 - Visual output after a theme change.
 
 ## Known limitations
@@ -141,8 +156,8 @@ opens the popup; `Tab` switches to news.
   `---` inside a card would split early; none of the upstream cards do.
 - Imported cards are personal-use only where the upstream deck says so; the
   repository ships the fetcher, not the content.
-- Generation is on demand only (`g`), not scheduled. There is no automatic
-  background generation; that was a deliberate cost decision.
+- Generation is on demand only (`g`), not scheduled. Batches continue in the
+  background once started, but nothing starts one automatically.
 - The client speaks the OpenAI chat-completions shape. Anthropic and Gemini
   native APIs are not implemented; use an OpenAI-compatible gateway.
 - One fixed schedule and no settings for the news window (7 days) or retention

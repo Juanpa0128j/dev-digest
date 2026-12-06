@@ -49,8 +49,16 @@ Column {
       }
       root.items = cards
       if (root.selected >= cards.length) root.selected = Math.max(0, cards.length - 1)
-      root.status = ""
       root.reveal = null
+      if (root.service.generationActive) {
+        root.waiting = true
+        root.status = root.service.generationQueued > 0
+          ? "generating… (" + root.service.generationQueued + " queued)"
+          : "generating…"
+      } else {
+        root.waiting = false
+        root.status = root.service.generatorError !== "" ? root.service.generatorError : ""
+      }
       root.revealSelected()
     })
   }
@@ -119,22 +127,54 @@ Column {
     root.status = "generating…"
     root.waiting = true
     root.ticks = 0
-    root.service.generate()
+    root.service.generate(function(reply) {
+      if (!reply || reply.ok !== true) {
+        root.waiting = false
+        root.status = root.service
+          ? (root.service.generatorError || "could not start generation") : ""
+      }
+    })
+  }
+
+  function cancelQueued() {
+    if (!root.service) return
+    root.service.cancelGeneration(function(cancelled) {
+      if (cancelled > 0) {
+        root.status = cancelled === 1
+          ? "cancelled 1 queued job"
+          : "cancelled " + cancelled + " queued jobs"
+      } else if (root.service && root.service.generationRunning > 0) {
+        root.status = "no queued jobs; the active batch will finish"
+      } else {
+        root.status = "no queued jobs"
+      }
+    })
   }
 
   Timer {
     interval: 3000
     repeat: true
-    running: root.waiting
+    running: root.waiting || (root.service && root.service.generationActive)
     onTriggered: {
+      if (!root.service) return
       root.ticks += 1
-      if (root.service) root.service.refresh()
-      if (root.service && root.service.inboxPending > root.items.length) {
-        root.waiting = false
+      root.service.refresh()
+      if (root.service.generationActive) {
+        root.status = root.service.generationQueued > 0
+          ? "generating… (" + root.service.generationQueued + " queued)"
+          : "generating…"
+        if (root.ticks >= 20) root.status = "still generating in the background…"
+        return
+      }
+      root.waiting = false
+      if (root.service.generatorError !== "") {
+        root.status = root.service.generatorError
+      } else if (root.items.length < root.service.inboxPending) {
         root.load()
-      } else if (root.ticks >= 20) {
-        root.waiting = false
-        if (root.items.length === 0) root.status = "nothing generated"
+      } else if (root.items.length === 0 && root.ticks > 2) {
+        root.status = "nothing generated"
+      } else {
+        root.status = ""
       }
     }
   }
@@ -163,7 +203,10 @@ Column {
     width: parent.width
     textFormat: Text.PlainText
     text: root.status
-    color: Commons.Color.urgent
+    color: root.service && (root.service.generationActive
+      || root.status.indexOf("cancelled") === 0
+      || root.status.indexOf("no queued jobs") === 0)
+      ? Commons.Color.accent : Commons.Color.urgent
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
     wrapMode: Text.WordWrap
@@ -183,7 +226,7 @@ Column {
     visible: !root.current
     width: parent.width
     textFormat: Text.PlainText
-    text: "g generate · esc close"
+    text: "g generate · c cancel queued · esc close"
     color: root.faint
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
@@ -301,7 +344,7 @@ Column {
       width: parent.width
       textFormat: Text.PlainText
       text: String(root.selected + 1) + " / " + String(root.items.length)
-        + " · a approve · x discard · j/k next · g generate"
+        + " · a approve · x discard · j/k next · g generate · c cancel queued"
       color: root.faint
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption

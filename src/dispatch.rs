@@ -19,6 +19,20 @@ struct NewPerDayParams {
     new_per_day: Option<i64>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct LessonQueueParams {
+    #[serde(default)]
+    new_per_day: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CancelParams {
+    #[serde(default)]
+    job_id: Option<i64>,
+}
+
 #[derive(Debug, Deserialize)]
 struct GradeParams {
     card_id: String,
@@ -120,6 +134,27 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
                     request.id,
                     protocol::NO_LESSONS,
                     "no lessons are due and the new-card allowance is spent",
+                ),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "lesson.queue" => {
+            let params: LessonQueueParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            let cap = clamp_new_per_day(params.new_per_day);
+            let limit = params.limit.unwrap_or(50).clamp(1, 200) as u32;
+            match state.lesson_queue(cap, now_ms(), limit) {
+                Ok(queue) => Response::ok(
+                    request.id,
+                    json!({
+                        "cards": queue.cards,
+                        "due": queue.due,
+                        "new_remaining": queue.new_remaining,
+                    }),
                 ),
                 Err(err) => store_error(request.id, err),
             }
@@ -229,14 +264,28 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
                 (!topic.is_empty()).then_some(vec![topic])
             });
             let count = params.count.map(|count| count.clamp(1, 30) as u32);
-            if state.request_generate(topics, count) {
-                Response::ok(request.id, json!({"accepted": true}))
-            } else {
-                Response::err(
+            match state.request_generate(topics, count) {
+                Ok(Some(job_id)) => {
+                    Response::ok(request.id, json!({"accepted": true, "job_id": job_id}))
+                }
+                Ok(None) => Response::err(
                     request.id,
-                    protocol::INTERNAL,
+                    protocol::NOT_CONFIGURED,
                     "the generation queue is unavailable",
-                )
+                ),
+                Err(err) => store_error(request.id, err),
+            }
+        }
+        "generate.cancel" => {
+            let params: CancelParams = match decode(&request.params) {
+                Ok(params) => params,
+                Err(message) => {
+                    return Response::err(request.id, protocol::INVALID_PARAMS, message);
+                }
+            };
+            match state.cancel_generation(params.job_id) {
+                Ok(cancelled) => Response::ok(request.id, json!({"cancelled": cancelled})),
+                Err(err) => store_error(request.id, err),
             }
         }
         "inbox.list" => {
@@ -250,10 +299,19 @@ pub fn handle_line(state: &AppState, line: &str) -> Response {
                 .limit
                 .unwrap_or(DEFAULT_INBOX_LIMIT)
                 .clamp(1, MAX_INBOX_LIMIT) as u32;
-            match state.inbox(limit) {
-                Ok((items, pending)) => {
-                    Response::ok(request.id, json!({"items": items, "pending": pending}))
-                }
+            match state.inbox(limit, now_ms()) {
+                Ok((items, pending, generation, error)) => Response::ok(
+                    request.id,
+                    json!({
+                        "items": items,
+                        "pending": pending,
+                        "queued": generation.queued,
+                        "running": generation.running,
+                        "generating": generation.running > 0,
+                        "generated_today": generation.generated_today,
+                        "error": error,
+                    }),
+                ),
                 Err(err) => store_error(request.id, err),
             }
         }
@@ -391,6 +449,8 @@ mod tests {
         assert_eq!(result["caps"][14], "card.dismiss");
         assert_eq!(result["caps"][15], "settings.get");
         assert_eq!(result["caps"][16], "settings.set");
+        assert_eq!(result["caps"][17], "lesson.queue");
+        assert_eq!(result["caps"][18], "generate.cancel");
     }
 
     #[test]
@@ -443,6 +503,14 @@ mod tests {
             response.error.expect("error body").code,
             protocol::NO_LESSONS
         );
+    }
+
+    #[test]
+    fn empty_store_has_an_empty_lesson_queue() {
+        let response = handle_line(&state(), r#"{"v":1,"id":30,"method":"lesson.queue"}"#);
+        let result = response.result.expect("queue result");
+        assert_eq!(result["cards"], json!([]));
+        assert_eq!(result["due"], 0);
     }
 
     #[test]
@@ -501,12 +569,12 @@ mod tests {
 
         let response = handle_line(
             &state,
-            r#"{"v":1,"id":21,"method":"settings.set","params":{"provider":"opencode","model":"deepseek-v4.1-flash","api_key":"test-key","topics":["rust"],"per_day":4}}"#,
+            r#"{"v":1,"id":21,"method":"settings.set","params":{"provider":"opencode","model":"deepseek-v4.1-flash","api_key":"test-key","topics":["rust"],"per_batch":4}}"#,
         );
         let view = response.result.expect("saved view");
         assert_eq!(view["provider"], "opencode");
         assert_eq!(view["has_key"], true);
-        assert_eq!(view["per_day"], 4);
+        assert_eq!(view["per_batch"], 4);
 
         let again = handle_line(&state, r#"{"v":1,"id":22,"method":"settings.get"}"#);
         assert_eq!(again.result.expect("view")["model"], "deepseek-v4.1-flash");
@@ -542,6 +610,48 @@ mod tests {
         let result = response.result.expect("inbox result");
         assert_eq!(result["items"], json!([]));
         assert_eq!(result["pending"], 0);
+        assert_eq!(result["queued"], 0);
+        assert_eq!(result["running"], 0);
+        assert_eq!(result["generating"], false);
+    }
+
+    #[test]
+    fn generation_jobs_queue_and_cancel() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let state = Arc::new(AppState::new(
+            "0.1.0",
+            crate::store::Store::open_in_memory().expect("in-memory store"),
+            PathBuf::from("/nonexistent"),
+            reqwest::Client::new(),
+            None,
+            GeneratorSetup {
+                tx: Some(tx),
+                config: Some(generate::Config {
+                    provider: generate::Provider::OpenAiCompatible,
+                    base_url: "https://example.com/v1".to_string(),
+                    model: "test".to_string(),
+                    api_key: "test-key".to_string(),
+                    session: String::new(),
+                    topics: vec!["rust".to_string()],
+                    per_batch: 4,
+                }),
+                path: PathBuf::from("/nonexistent/generator.json"),
+            },
+        ));
+
+        let run = handle_line(&state, r#"{"v":1,"id":40,"method":"generate.run"}"#);
+        assert!(run.result.expect("run result")["accepted"] == true);
+
+        let inbox = handle_line(&state, r#"{"v":1,"id":41,"method":"inbox.list"}"#);
+        let result = inbox.result.expect("inbox result");
+        assert_eq!(result["queued"], 1);
+        assert_eq!(result["running"], 0);
+
+        let cancel = handle_line(&state, r#"{"v":1,"id":42,"method":"generate.cancel"}"#);
+        assert_eq!(cancel.result.expect("cancel result")["cancelled"], 1);
+
+        let after = handle_line(&state, r#"{"v":1,"id":43,"method":"inbox.list"}"#);
+        assert_eq!(after.result.expect("inbox result")["queued"], 0);
     }
 
     #[test]

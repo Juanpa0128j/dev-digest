@@ -26,11 +26,12 @@ through one local socket.
    detected and replaced.
 4. `hello` is answered in milliseconds. A link still silent after two seconds is
    treated as a failed spawn, and the client backs off (1 s doubling to 15 s).
-5. With no connected clients for 90 seconds the daemon exits. The next open
-   starts it again.
-6. A generation worker consumes jobs from a channel. Every UDS daemon starts it,
-   even before a provider is configured, so enabling one from the settings page
-   takes effect immediately; the socket handler never waits on the model.
+5. With no connected clients for 90 seconds the daemon exits, unless a
+   generation job is queued or running. The next open starts it again.
+6. A generation worker claims batches from the `generation_jobs` table in
+   SQLite. `generate.run` writes a row and wakes the worker; a daemon restart
+   requeues `running` rows, so closing the popup or restarting the shell does
+   not drop a batch. The socket handler never waits on the model.
 
 The QML side never treats the socket file's existence as proof of life: a killed
 daemon leaves the file behind, so the client always connects first and spawns
@@ -51,8 +52,9 @@ connection.
 |---|---|---|
 | `hello` | — | name, version, protocol, caps, pid, started_at_ms |
 | `ping` | — | `{pong, now_ms}` |
-| `state.get` | `{new_per_day}` | due, unread, stale_sec, reviews_7d, streak_days, version, uptime |
+| `state.get` | `{new_per_day}` | due, unread, pending, stale_sec, reviews_7d, streak_days, version, uptime, generating, generation_queued, generated_today |
 | `lesson.next` | `{new_per_day}` | next card + due + new_remaining |
+| `lesson.queue` | `{new_per_day, limit?}` | cards, due, new_remaining; the j/k browse snapshot |
 | `lesson.reveal` | `{card_id}` | answer + explanation; records nothing |
 | `lesson.grade` | `{card_id, grade, elapsed_ms}` | updated schedule |
 | `corpus.reload` | — | loaded/added/updated/removed/skipped |
@@ -60,12 +62,13 @@ connection.
 | `feed.refresh` | — | `{accepted}` |
 | `feed.touch` | `{item_id}` | `{created}`; schedules a recall card for that item |
 | `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}` |
-| `generate.run` | `{topic?, count?}` | `{accepted}`; the worker does the network call |
-| `inbox.list` | `{limit}` | pending cards + pending count |
+| `generate.run` | `{topic?, count?}` | `{accepted, job_id}`; persists a batch for the worker |
+| `generate.cancel` | `{job_id?}` | `{cancelled}`; cancels queued batches, leaves the running one |
+| `inbox.list` | `{limit}` | pending cards + pending, queued, running, generating and the last error |
 | `inbox.approve` | `{card_id}` | `{approved}`; moves a pending card into the queue |
 | `card.dismiss` | `{card_id}` | `{dismissed}`; deactivates a non-authored card |
-| `settings.get` | — | provider, base URL, model, topics, per_day, has_key |
-| `settings.set` | `{provider, model, api_key?, base_url?, topics?, per_day?}` | validated view; writes the file and applies live |
+| `settings.get` | — | provider, base URL, model, topics, per_batch, has_key |
+| `settings.set` | `{provider, model, api_key?, base_url?, topics?, per_batch?}` | validated view; writes the file and applies live |
 
 Errors carry `{code, message}`: `bad_request`, `unsupported_version`,
 `unknown_method`, `line_too_long`, `invalid_params`, `no_lessons`,
@@ -77,7 +80,7 @@ scripts use it to exercise the real handlers without the shell.
 ## State and storage
 
 SQLite in `~/.local/state/omarchy/devdigest/state.db`, WAL, migrations keyed by
-`PRAGMA user_version` (currently v4).
+`PRAGMA user_version` (currently v5).
 
 | Table | Purpose |
 |---|---|
@@ -86,7 +89,8 @@ SQLite in `~/.local/state/omarchy/devdigest/state.db`, WAL, migrations keyed by
 | `reviews` | append-only history: card, grade, elapsed, timestamp |
 | `sources` | per feed: ETag, Last-Modified, last fetch, last error |
 | `items` | news items: source, canonical URL, title, summary, published, weight, seen |
-| `meta` | small key/value state (schema version, reminder day) |
+| `generation_jobs` | durable batches: topics, count, queued/running/done/failed/cancelled, timestamps, error |
+| `meta` | small key/value state (reminder day, generated-today counter) |
 
 Corpus loading is idempotent by lesson id and content hash: a changed file
 updates the card, a removed file deactivates it, and neither schedules nor
@@ -180,11 +184,24 @@ the config and derived from the config path when absent, so it survives restarts
 Config lives in `generator.json` (0600) and is held in `AppState` behind a
 `Mutex`. `settings.get` returns a view without the key; `settings.set` validates
 the form, writes the file atomically with mode 0600, and swaps the in-memory
-config, so no restart is needed. The job channel is created even when no provider
-is configured, so enabling one later works immediately.
+config, so no restart is needed. The wake channel is created even when no
+provider is configured, so enabling one later works immediately. An older
+`per_day` key is accepted as an alias for `per_batch`; saving writes
+`per_batch`.
 
-The request is one chat completion per topic. `generate.run` only enqueues; a
-worker makes the calls one topic at a time and inserts the results as `pending`.
+`generate.run` writes a row to `generation_jobs` and wakes the worker. The
+worker claims the oldest queued row, marks it `running`, makes one chat
+completion per topic, inserts the cards as `pending`, and marks the row `done`
+or `failed`. Batches append; the inbox may already contain cards. `per_batch`
+is the size of one batch, not a daily limit.
+
+The queue is durable. A daemon killed mid-request leaves a `running` row; the
+next daemon resets it to `queued` and retries. Card ids are deterministic and
+`insert_generated` is `INSERT OR IGNORE`, so a retry cannot store the same card
+twice. The idle-exit check is skipped while any row is queued or running.
+`generate.cancel` marks queued rows `cancelled`; the running batch is allowed to
+finish and still lands in the inbox. `inbox.list` reports queued/running counts
+and the last error, so the UI can show background progress after reopening.
 
 Every field is untrusted and checked before storage: concept ≤120 characters,
 body 15–160 words, prompt 10–160 characters, exactly four distinct options of
@@ -193,8 +210,7 @@ response are dropped and ids are `gen:<hash(topic+prompt)>`, so the same card
 cannot be stored twice. A wrong card is still possible; that is what the inbox
 is for.
 
-`per_day` caps generated cards per local day in `meta`. The key is never logged;
-provider errors carry the URL and a truncated body.
+The key is never logged; provider errors carry the URL and a truncated body.
 
 ## QML surfaces
 
@@ -209,8 +225,14 @@ content is a separate component scope, the panel root cannot see the views' ids;
 the content root exposes `viewHeight`, which the panel uses to size the
 flickable.
 
-Tabs: `LESSONS` and `NEWS` share one card. `Tab` switches. All dynamic text is
-`Text.PlainText`; news links are opened only when they are `https`.
+Tabs: `LESSONS`, `NEWS`, `INBOX` and `SETTINGS`. `Tab` switches. All dynamic
+text is `Text.PlainText`; news links are opened only when they are `https`.
+
+The reader loads a `lesson.queue` snapshot and keeps a cursor over it. `j`/`k`
+and Up/Down move to the previous/next due or new card; `h`/`l` and Left/Right
+move the answer highlight; `1–4` pick directly. Grading removes the card from
+the local queue and shows the next one. The queue is a snapshot, so browsing
+does not consume the new-card allowance until a card is graded.
 
 The reader has two card shapes. A `choice` card shows four options and a `WHY`
 block after the pick. A `recall` card shows no options, reveals the answer under
@@ -222,12 +244,14 @@ the pill is recorded whether the link opens or not.
 
 **Inbox** — the third tab. It lists pending generated cards with the answer
 already marked, because the decision is whether to trust the card. `a`/`Enter`
-approves, `x` discards, `g` asks the daemon for a batch. It reloads on connect and
-while a generation is in flight, and shows the pending count in the header.
+approves, `x` discards, `g` asks the daemon for a batch, and `c` cancels queued
+batches. It reloads on connect and shows pending, queued and running counts in
+the header/status, so a batch that continued while the popup was closed is
+visible when it reopens.
 
 **Settings** — the fourth tab. Provider buttons switch between OpenCode and an
 arbitrary OpenAI-compatible endpoint; the fields are model, key, topics and the
-daily cap, plus a base URL only for the latter. While a field has focus,
+batch size, plus a base URL only for the latter. While a field has focus,
 `PanelKeyCatcher.blocked` forwards every key to it, so typing does not trigger
 `j`/`k`/`g`. Saving writes the file and applies it live; the key field is blank
 on every load because the reply never contains it.
@@ -286,6 +310,10 @@ it. The notification's click action is `omarchy-shell shell toggle jp.devdigest`
 | generator not configured | `generate.run` returns `not_configured`; the rest works |
 | provider 4xx/5xx or timeout | that topic's error is recorded; other topics still store |
 | model returns invalid JSON | no cards from that topic; the reason is logged |
+| daemon restarts mid-batch | the row stays `running`; the next daemon requeues it, and deterministic card ids make the retry idempotent |
+| cancel while a batch runs | queued rows become `cancelled`; the running batch finishes and lands in the inbox |
+| idle timeout with a batch | skipped while any job is queued or running |
+| job queued while the inbox has cards | appended; no existing pending card is cleared |
 | settings invalid | `settings.set` returns `invalid_params`; the file is untouched |
 | SQLite locked | WAL allows the read path to continue; writes retry on next call |
 | panel opened offline | reader shows "core offline" and keeps the last card if any |

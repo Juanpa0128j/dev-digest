@@ -79,8 +79,9 @@ unknown params are ignored; a bad line never kills the connection.
 |---|---|---|---|
 | `hello` | — | name, version, protocol, caps, pid, started_at_ms | M1 |
 | `ping` | — | `{pong: true, now_ms}` | M1 |
-| `state.get` | `{new_per_day}` | `{due, unread, pending, stale_sec, reviews_7d, streak_days, core_version, uptime_sec, generator_ready, generator_error}` | M5 |
-| `lesson.next` | — | next due card + queue depth | M2 |
+| `state.get` | `{new_per_day}` | `{due, unread, pending, stale_sec, reviews_7d, streak_days, core_version, uptime_sec, generator_ready, generator_error, generating, generation_queued, generated_today}` | M5 |
+| `lesson.next` | `{new_per_day}` | next due card + queue depth | M2 |
+| `lesson.queue` | `{new_per_day, limit?}` | due + new card snapshot for j/k | M11 |
 | `lesson.reveal` | `{card_id}` | answer + explanation, records nothing | M3 |
 | `lesson.grade` | `{card_id, grade, elapsed_ms}` | updated schedule | M2 |
 | `corpus.reload` | — | load stats | M2 |
@@ -88,12 +89,13 @@ unknown params are ignored; a bad line never kills the connection.
 | `feed.refresh` | — | refresh accepted | M4 |
 | `feed.touch` | `{item_id}` | `{created}`; schedules a recall card | M7 |
 | `reminder.claim` | `{new_per_day}` | `{claimed, due, unread}`; one claim per local day | M6 |
-| `generate.run` | `{topic?, count?}` | generation accepted; the worker calls the provider | M9 |
-| `inbox.list` | `{limit}` | pending cards + pending count | M9 |
+| `generate.run` | `{topic?, count?}` | persists a batch, returns `{accepted, job_id}`; the worker calls the provider | M9 |
+| `generate.cancel` | `{job_id?}` | cancels queued batches; a running one finishes | M12 |
+| `inbox.list` | `{limit}` | pending cards + pending, queued, running, generating, error | M9 |
 | `inbox.approve` | `{card_id}` | moves a pending card into the new-card queue | M9 |
 | `card.dismiss` | `{card_id}` | deactivates a non-authored card | M9 |
 | `settings.get` | — | provider view without the key | M10 |
-| `settings.set` | `{provider, model, api_key?, base_url?, topics?, per_day?}` | validated view; writes and applies live | M10 |
+| `settings.set` | `{provider, model, api_key?, base_url?, topics?, per_batch?}` | validated view; writes and applies live | M10 |
 
 Requests are capped at 1 MiB per line (`line_too_long` past that), and a bad
 line never closes the connection.
@@ -207,6 +209,8 @@ chose.
 | M8 | Markdown deck import and `./import-decks` | parsing an upstream format, license boundaries, sourcing research | done |
 | M9 | generator, validation and inbox (schema v4) | async worker, untrusted output validation, human approval before scheduling | done |
 | M10 | settings page, live config, remote OpenCode provider | runtime config swap, write-only secrets, two provider transports | done |
+| M11 | lesson queue and `j/k` navigation | snapshot query, client cursor, key routing | done |
+| M12 | durable generation jobs, cancellation, per-batch size | SQLite job queue, at-least-once retries, idle guard | done |
 
 ## Decisions
 
@@ -219,6 +223,9 @@ chose.
 | Feed pills | created on link open, due next day | "opened" is the strongest local signal that you read it; clear-on-open stays a separate action |
 | Ready-made content | import public decks, don't scrape them | 600+ real cards now; C++ and freshness still need the generator |
 | Generation | hosted OpenAI-compatible or OpenCode remote, inbox approval | best quality for C++/architecture; approval keeps a wrong fact out of the schedule |
+| Reader navigation | `j/k` moves through a due/new snapshot; `h/l` moves the answer | one queue keeps browsing cheap; the answer still has a direct 1-4 path |
+| Generation execution | durable SQLite batch queue | a closed popup or shell restart must not drop a batch |
+| Batch size | `per_batch`, appends to the inbox | the user asked to queue more cards while pending ones exist |
 | OpenCode transport | direct remote API, not the local client | the local CLI is an extra hop; the remote endpoint is the one the account actually calls |
 | Packaging | build from source via `./install` | auditable; no downloaded executables at install time |
 | v1 scope | learning first, news second | proven pipeline before the second source type |
@@ -228,7 +235,7 @@ chose.
 
 ## Non-goals for v1
 
-- automatic background generation (generation is manual, on `g`)
+- automatic scheduled generation (batches start on `g`; they continue in the background once started)
 - multi-machine sync
 - an in-app card editor (imports are supported; editing stays in the file/DB)
 - a web UI
