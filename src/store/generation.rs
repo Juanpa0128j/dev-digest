@@ -15,7 +15,7 @@ impl Store {
     /// discarded generated cards. Generation uses this to avoid repeats.
     pub fn known_cards(&self, limit: u32) -> Result<Vec<KnownCard>> {
         let mut stmt = self.conn.prepare(
-            "SELECT track, concept, lesson_json FROM cards
+            "SELECT track, concept, origin, lesson_json FROM cards
              ORDER BY updated_at_ms DESC, id ASC LIMIT ?1",
         )?;
         let rows = stmt.query_map([limit], |row| {
@@ -23,16 +23,18 @@ impl Store {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?;
         let mut known = Vec::new();
         for row in rows {
-            let (track, concept, json) = row?;
+            let (track, concept, origin, json) = row?;
             let lesson: Lesson = serde_json::from_str(&json)?;
             known.push(KnownCard {
                 track,
                 concept,
                 prompt: lesson.question.prompt,
+                origin,
             });
         }
         Ok(known)

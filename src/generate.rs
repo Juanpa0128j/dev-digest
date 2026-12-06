@@ -458,9 +458,10 @@ fn sanitize_topics(topics: Vec<String>) -> Result<Vec<String>, String> {
 /// escape, and a fresh sample is cheaper than failing the whole job. Transport
 /// errors are not retried.
 ///
-/// `known` is every card already on disk. Its prompts go into the user message
-/// as "do not repeat these", and cards that still come back as repeats are
-/// dropped. If a reply is nothing but repeats, it is sampled once more.
+/// `known` is every card already on disk. Its prompts are used two ways: cards
+/// that come back as repeats of any of them are dropped, and a short list of
+/// non-imported prompts goes into the user message as "do not repeat these".
+/// If a reply is nothing but repeats, it is sampled once more.
 pub async fn request(
     client: &reqwest::Client,
     config: &Config,
@@ -513,12 +514,13 @@ pub async fn request(
     Err(error)
 }
 
-/// A short "already covered" list for the user message. Same track only, and
-/// capped so the prompt stays cheap.
+/// A short "already covered" list for the user message. Same track only,
+/// imported decks excluded (their text stays local), and capped so the prompt
+/// stays cheap.
 fn avoid_lines(known: &[KnownCard], topic: &str) -> Vec<String> {
     known
         .iter()
-        .filter(|card| card.track == topic)
+        .filter(|card| card.track == topic && card.origin != "import")
         .take(20)
         .map(|card| {
             format!(

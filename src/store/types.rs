@@ -30,11 +30,14 @@ pub struct LoadStats {
 
 /// A card already stored, used to keep generation from repeating itself.
 /// Includes pending and discarded cards: a rejected card should not return.
+/// `origin` is `authored`, `generated`, `import` or `feed`; imported cards are
+/// compared locally but never quoted to a provider.
 #[derive(Debug, Clone)]
 pub struct KnownCard {
     pub track: String,
     pub concept: String,
     pub prompt: String,
+    pub origin: String,
 }
 
 /// Public card shape. Answer and explain are deliberately absent.

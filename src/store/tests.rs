@@ -705,6 +705,7 @@ fn known_cards_include_pending_and_discarded_ones() {
     let prompts: Vec<&str> = known.iter().map(|card| card.prompt.as_str()).collect();
     assert!(prompts.contains(&"What is a move?"));
     assert!(prompts.contains(&"What is a borrow?"));
+    assert!(known.iter().all(|card| card.origin == "generated"));
 }
 
 #[test]

@@ -156,6 +156,14 @@ fn known_card(track: &str, concept: &str, prompt: &str) -> KnownCard {
         track: track.to_string(),
         concept: concept.to_string(),
         prompt: prompt.to_string(),
+        origin: "generated".to_string(),
+    }
+}
+
+fn imported_card(track: &str, concept: &str, prompt: &str) -> KnownCard {
+    KnownCard {
+        origin: "import".to_string(),
+        ..known_card(track, concept, prompt)
     }
 }
 
@@ -170,6 +178,29 @@ fn the_prompt_lists_existing_cards_from_the_same_track() {
     assert!(lines[0].contains("Ownership"));
     assert!(lines[0].contains("Why does ownership exist?"));
     assert!(avoid_lines(&known, "cpp").is_empty());
+}
+
+#[test]
+fn imported_cards_are_not_quoted_in_requests() {
+    let known = vec![
+        imported_card("rust", "Ownership", "Why does ownership exist?"),
+        known_card("rust", "Borrowing", "What does the borrow checker do?"),
+    ];
+    let lines = avoid_lines(&known, "rust");
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("Borrowing"));
+
+    // The import still blocks a repeat locally; its text just never leaves.
+    let cards = parse_cards(
+        "rust",
+        &format!("[{}]", valid_card("Why does ownership exist?")),
+    )
+    .unwrap();
+    let seen: HashSet<String> = known
+        .iter()
+        .map(|card| normalize_prompt(&card.prompt))
+        .collect();
+    assert!(fresh_cards(cards, &seen).is_empty());
 }
 
 #[test]

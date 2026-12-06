@@ -242,7 +242,9 @@ Each request lists up to twenty existing cards for the topic as "do not repeat
 these". Cards whose question then matches one already in your library are
 dropped, ignoring case and punctuation (C, C++ and C# stay distinct), and a
 reply that is nothing but repeats is sampled once more. Discarded cards count
-too, so a card you rejected does not come back.
+too, so a card you rejected does not come back. Imported decks are compared
+locally but their text is never quoted to the provider; only this repo's
+authored lessons and cards the generator already wrote are listed.
 
 ### Widget settings
 
